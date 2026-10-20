@@ -1,0 +1,4 @@
+version: 0.1.0
+description: RubyGems caching mirror and private gem server
+upstream: docker.io/library/ruby:3.4-slim   # built locally with gemstash 2.8.2
+url: https://github.com/rubygems/gemstash
