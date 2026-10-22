@@ -363,7 +363,7 @@ _check_gem() {
     fi
     f="$(find "$dir/app/views" -name '*.erb' ! -path '*/layouts/*' 2>/dev/null | head -n 1 || true)"
     if [[ -n "$f" ]]; then
-      _check warn "§8 views" "ERB views (${f#"$dir/"}…): Phlex once D5's template exists"
+      _check warn "§8 views" "ERB views (${f#"$dir/"}…): Phlex once ui's installer exists (D7)"
     else
       _check ok "§8 views"
     fi
