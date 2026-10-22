@@ -343,7 +343,7 @@ EOF
   echo "ActiveRecord::Migration.maintain_test_schema!" > "$HOME/eng/good/spec/rails_helper.rb"
   printf 'class Engine < ::Rails::Engine\n  Partitia::Support.plugins << self\nend\n' > "$HOME/eng/good/lib/partitia/good/engine.rb"
   mkdir -p "$HOME/eng/good/lib/generators/partitia/good/install"
-  touch "$HOME/eng/good/lib/generators/partitia/good/install/install_generator.rb"
+  echo 'insert_into_file "f", "x", after: /y/, force: true' > "$HOME/eng/good/lib/generators/partitia/good/install/install_generator.rb"
   touch "$HOME/eng/good/app/views/things/index.rb"
 
   echo '  spec.name = "partitia-bad"' > "$HOME/eng/bad/partitia-bad.gemspec"
@@ -374,7 +374,7 @@ EOF
   [[ "$output" == *"§10 lockfile platform"$'\t'"x86_64-linux-gnu missing"* ]]
   [[ "$output" == *"bad"$'\t'"fail"$'\t'"§10 CI matrix"* ]]
   [[ "$output" == *"bad"$'\t'"fail"$'\t'"§10 test schema"* ]]
-  [[ "$output" == *"§5 no overwrite"$'\t'"a generator writes with force: true: lib/generators/partitia/bad/views/views_generator.rb"* ]]
+  [[ "$output" == *"§5 no overwrite"$'\t'"a generator overwrites with force: true: lib/generators/partitia/bad/views/views_generator.rb"* ]]
   [[ "$output" == *"bad"$'\t'"fail"$'\t'"§3 registers"* ]]
   [[ "$output" == *"bad"$'\t'"fail"$'\t'"§5 install generator"* ]]
   [[ "$output" == *"bad"$'\t'"warn"$'\t'"§8 views"* ]]

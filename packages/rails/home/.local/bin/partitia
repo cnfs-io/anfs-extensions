@@ -316,8 +316,10 @@ _check_gem() {
     fi
   fi
 
-  if grep -rqs 'force: true' "$dir/lib/generators"; then
-    _check fail "§5 no overwrite" "a generator writes with force: true: $(grep -rl 'force: true' "$dir/lib/generators" | sed "s|$dir/||" | head -n 1)"
+  # force: on a write that creates or replaces a file (insert_into_file's only lets the same line in twice)
+  local overwrite='(template|create_file|copy_file|directory)[[:space:]].*force:[[:space:]]*true'
+  if grep -rqsE "$overwrite" "$dir/lib/generators"; then
+    _check fail "§5 no overwrite" "a generator overwrites with force: true: $(grep -rlE "$overwrite" "$dir/lib/generators" | sed "s|$dir/||" | head -n 1)"
   else
     _check ok "§5 no overwrite"
   fi
