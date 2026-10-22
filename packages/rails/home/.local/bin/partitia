@@ -318,8 +318,11 @@ _check_gem() {
 
   # force: on a write that creates or replaces a file (insert_into_file's only lets the same line in twice)
   local overwrite='(template|create_file|copy_file|directory)[[:space:]].*force:[[:space:]]*true'
-  if grep -rqsE "$overwrite" "$dir/lib/generators"; then
-    _check fail "§5 no overwrite" "a generator overwrites with force: true: $(grep -rlE "$overwrite" "$dir/lib/generators" | sed "s|$dir/||" | head -n 1)"
+  # A line marked "§5: stock file only" replaces a file only while it is what rails new wrote
+  local hit
+  hit="$(grep -rnE "$overwrite" "$dir/lib/generators" 2>/dev/null | grep -v '§5: stock file only' | head -n 1 || true)"
+  if [[ -n "$hit" ]]; then
+    _check fail "§5 no overwrite" "a generator overwrites with force: true: $(echo "${hit%%:*}" | sed "s|$dir/||")"
   else
     _check ok "§5 no overwrite"
   fi

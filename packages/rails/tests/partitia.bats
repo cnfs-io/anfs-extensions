@@ -343,7 +343,9 @@ EOF
   echo "ActiveRecord::Migration.maintain_test_schema!" > "$HOME/eng/good/spec/rails_helper.rb"
   printf 'class Engine < ::Rails::Engine\n  Partitia::Support.plugins << self\nend\n' > "$HOME/eng/good/lib/partitia/good/engine.rb"
   mkdir -p "$HOME/eng/good/lib/generators/partitia/good/install"
-  echo 'insert_into_file "f", "x", after: /y/, force: true' > "$HOME/eng/good/lib/generators/partitia/good/install/install_generator.rb"
+  printf '%s\n' 'insert_into_file "f", "x", after: /y/, force: true' \
+    'template "database.yml", "config/database.yml", force: true # §5: stock file only' \
+    > "$HOME/eng/good/lib/generators/partitia/good/install/install_generator.rb"
   touch "$HOME/eng/good/app/views/things/index.rb"
 
   echo '  spec.name = "partitia-bad"' > "$HOME/eng/bad/partitia-bad.gemspec"
