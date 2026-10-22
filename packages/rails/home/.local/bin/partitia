@@ -36,6 +36,8 @@ anfs_tool_paths partitia
 : "${PARTITIA_APPS_HOME:=$PARTITIA_DATA_HOME/apps}"
 : "${PARTITIA_BIND:=0.0.0.0}"
 : "${PARTITIA_PORT:=3000}"
+: "${PARTITIA_SECRETS_STORE:=local}"
+: "${PARTITIA_FNOX_PROVIDER:=}"
 RAILS_TEMPLATES_HOME="$XDG_CONFIG_HOME/rails"
 
 EX_UNAVAIL=69
@@ -71,6 +73,10 @@ cli_cmd ci "Run what the repo's CI runs (.github/workflows/ci.yml: its RUBY_VERS
 matrix) in a throwaway Linux container (pcm's ruby-ci): GEM STATUS SPECS LINT. Only
 committed work is tested, as in CI" \
   --arg "[gem...]"
+cli_cmd services "Provision the pcm services the app's engines declare (gemspec metadata
+partitia.services), through pcm provision: SERVICE STATUS DETAIL. Secrets go to
+PARTITIA_SECRETS_STORE, never to the screen. Exit 1 if any failed or disagree" \
+  --opt "--down: Deprovision them instead (pcm deprovision; starts nothing)" --arg "[app]"
 cli_cmd path "Print an app's dir; without one, the other end of an engine and its dummy
 (the dummy from anywhere in the engine, the engine from anywhere in the dummy)" \
   --arg "[app]"
@@ -88,7 +94,14 @@ partitia.local.env; the environment wins):
   PARTITIA_APPS_HOME  Where apps are made and their recipes are
                       (default ~/.local/share/partitia/apps)
   PARTITIA_BIND       The address the server binds (default 0.0.0.0)
-  PARTITIA_PORT       The first port the server tries (default 3000)
+  PARTITIA_PORT       The first port the server tries (default 3000); services
+                      registers http://localhost:<it>/<cognito mount>/callback
+  PARTITIA_SECRETS_STORE  Where services puts secrets: local (default;
+                      config/partitia_<engine>.local.yml, gitignored) or fnox
+                      (fnox set, in the app's fnox.toml)
+  PARTITIA_FNOX_PROVIDER  The fnox provider for fnox (default: fnox's default)
+
+`server` runs under `fnox exec` when the app has a fnox.toml.
 EOF
 }
 
@@ -220,16 +233,25 @@ cmd_server() {
   [[ "$port" =~ ^[0-9]+$ ]] || anfs_fail "$CLI_EX_USAGE" "not a port: $port"
 
   cd "$app"
+  # The app's secrets (pt services with PARTITIA_SECRETS_STORE=fnox) are in its fnox.toml
+  local -a under=()
+  if [[ -f fnox.toml ]]; then
+    if command -v fnox >/dev/null 2>&1; then
+      under=(fnox exec --)
+    else
+      warn "fnox.toml is here but fnox is not installed: running without its secrets"
+    fi
+  fi
   anfs_info "$(anfs_display "$app") on http://$PARTITIA_BIND:$port"
   if [[ -x bin/dev ]]; then
     # rails server reads BINDING, so it holds through foreman and Procfile.dev
-    BINDING="$PARTITIA_BIND" PORT="$port" exec bin/dev
+    BINDING="$PARTITIA_BIND" PORT="$port" exec "${under[@]}" bin/dev
   fi
   _need_rails
   if [[ -x bin/rails ]]; then
-    exec bin/rails server -b "$PARTITIA_BIND" -p "$port"
+    exec "${under[@]}" bin/rails server -b "$PARTITIA_BIND" -p "$port"
   fi
-  exec rails server -b "$PARTITIA_BIND" -p "$port"
+  exec "${under[@]}" rails server -b "$PARTITIA_BIND" -p "$port"
 }
 
 cmd_log() {
@@ -452,6 +474,227 @@ cmd_ci() {
     anfs_row "$dir" "$st" "${specs#-}" "${lint#-}"
   done <<< "$rows" | anfs_table "GEM STATUS SPECS LINT" "gem status specs lint"
   [[ $rc -eq 0 ]] || exit 1
+}
+
+# --- services: the pcm services an app's engines declare (ARCHITECTURE §9) ----------------------
+
+# What the app says, booted in development (one boot): each bundled gem that declares services
+# (gemspec metadata partitia.services), the app's slug (as cognito's installer derives it) and
+# cognito's resolved issuer and client_id. Lines are tagged, so boot noise on stdout is ignored.
+SERVICES_PROBE='
+Gem.loaded_specs.each_value do |s|
+  v = s.metadata["partitia.services"].to_s.strip
+  puts ["pt:engine", s.name, v, s.full_gem_path].join("\t") unless v.empty?
+end
+slug = Rails.application.class.module_parent_name.underscore.dasherize.gsub(/[^a-z0-9_-]/, "-")
+puts ["pt:slug", slug].join("\t")
+if defined?(Partitia::Cognito::Config)
+  c = Partitia::Cognito::Config.new
+  puts ["pt:cognito", c.issuer.to_s, c.client_id.to_s].join("\t")
+end
+'
+
+_svc_row() {
+  SVC_ROWS+="$(anfs_row "$1" "$2" "${3:-}")"$'\n'
+  case "$2" in failed | mismatch) SVC_FAILED=1 ;; esac
+}
+
+# pcm provision|deprovision <service> for the app, with settings $3...; stdout (the hook's
+# KEY=VALUE lines) into SVC_OUT. Returns pcm's status. pcm's progress goes to stderr as it is.
+_svc_pcm() {
+  local verb="$1" svc="$2"
+  shift 2
+  SVC_OUT="$(pcm "$verb" "$svc" --as "partitia/$SVC_SLUG" "$@")"
+}
+
+# A value from SVC_OUT's KEY=VALUE lines
+_svc_val() {
+  local k v
+  while IFS='=' read -r k v; do
+    [[ "$k" == "$1" ]] && { printf '%s' "$v"; return 0; }
+  done <<< "$SVC_OUT"
+  return 1
+}
+
+# Where cognito is mounted in the app's routes (default /auth)
+_cognito_mount() {
+  local m
+  m="$(sed -nE 's/.*mount[[:space:](]+Partitia::Cognito::Engine[[:space:]]*(=>|,[[:space:]]*at:)[[:space:]]*"([^"]*)".*/\2/p' \
+    "$SVC_APP/config/routes.rb" 2>/dev/null | head -n 1 || true)"
+  echo "${m:-/auth}"
+}
+
+_svc_authentik() {
+  local rc=0 args=("slug=$SVC_SLUG" "redirect=http://localhost:$PARTITIA_PORT$(_cognito_mount)/callback")
+  if $SVC_DOWN; then
+    _svc_pcm deprovision authentik "${args[@]}" || rc=$?
+    if [[ $rc -eq 0 ]]; then _svc_row authentik deprovisioned "slug $SVC_SLUG"
+    else _svc_row authentik failed "pcm deprovision authentik exited $rc"; fi
+    return 0
+  fi
+  _svc_pcm provision authentik "${args[@]}" || rc=$?
+  [[ $rc -eq 0 ]] || { _svc_row authentik failed "pcm provision authentik exited $rc"; return 0; }
+
+  # Not secrets, and deterministic: the app's committed config should already say the same
+  local issuer client_id what=""
+  issuer="$(_svc_val ISSUER || true)" client_id="$(_svc_val CLIENT_ID || true)"
+  if [[ -z "$SVC_COGNITO_SET" ]]; then
+    _svc_row authentik provisioned "$issuer (cognito's config not read: the app has no Partitia::Cognito::Config)"
+    return 0
+  fi
+  [[ "$issuer" == "$SVC_ISSUER" ]] || what+="issuer ${SVC_ISSUER:-unset}, pcm's $issuer; "
+  [[ "$client_id" == "$SVC_CLIENT_ID" ]] || what+="client_id ${SVC_CLIENT_ID:-unset}, pcm's $client_id; "
+  if [[ -n "$what" ]]; then
+    _svc_row authentik mismatch "development config: ${what%; }"
+  else
+    _svc_row authentik provisioned "$issuer"
+  fi
+}
+
+_svc_glitchtip() {
+  local rc=0 args=(org=partitia "project=$SVC_SLUG")
+  if $SVC_DOWN; then
+    _svc_pcm deprovision glitchtip "${args[@]}" || rc=$?
+    if [[ $rc -eq 0 ]]; then _svc_row glitchtip deprovisioned "project partitia/$SVC_SLUG"
+    else _svc_row glitchtip failed "pcm deprovision glitchtip exited $rc"; fi
+    return 0
+  fi
+  _svc_pcm provision glitchtip "${args[@]}" || rc=$?
+  [[ $rc -eq 0 ]] || { _svc_row glitchtip failed "pcm provision glitchtip exited $rc"; return 0; }
+  local dsn where
+  dsn="$(_svc_val DSN)" || { _svc_row glitchtip failed "pcm provision glitchtip printed no DSN"; return 0; }
+  where="$(_secret_put telemetry error_dsn "$dsn")" || { _svc_row glitchtip failed "error_dsn not stored ($PARTITIA_SECRETS_STORE)"; return 0; }
+  _svc_row glitchtip provisioned "error_dsn in $where"
+}
+
+# Grafana: nothing to provision (no hook); point pcm's telemetry at the repo's dashboards once.
+# pcm reads a service's overrides from $PCM_CONTAINERS_HOME/<name>/local.env.
+_svc_telemetry() {
+  $SVC_DOWN && return 0
+  local env_file cur gem dir
+  env_file="${PCM_CONTAINERS_HOME:-${PCM_CONFIG_HOME:-$XDG_CONFIG_HOME/pcm}/containers}/telemetry/local.env"
+  cur="$(sed -nE 's/^[[:space:]]*GRAFANA_DASHBOARDS_DIR=//p' "$env_file" 2>/dev/null | sed -n '$p' || true)"
+  if [[ -n "$cur" ]]; then
+    _svc_row telemetry configured "GRAFANA_DASHBOARDS_DIR=$cur ($(anfs_display "$env_file"))"
+    return 0
+  fi
+  gem="${SVC_GEM_DIR[telemetry]:-}"
+  [[ -z "$gem" ]] || gem="$(anfs_canon "$gem" || true)"
+  [[ -n "$gem" ]] || { _svc_row telemetry missing "the gem that declares it has no dir"; return 0; }
+  dir="$gem/dashboards"
+  if [[ ! -d "$dir" ]]; then
+    # Only in a checkout: never in an installed gem
+    git -C "$gem" rev-parse --is-inside-work-tree >/dev/null 2>&1 ||
+      { _svc_row telemetry missing "no $(anfs_display "$dir")"; return 0; }
+    mkdir -p "$dir" && touch "$dir/.keep"
+    anfs_info "Made $(anfs_display "$dir") (with a .keep; commit it in the gem's repo)" >&2
+  fi
+  mkdir -p "$(dirname "$env_file")"
+  printf 'GRAFANA_DASHBOARDS_DIR=%s\n' "$dir" >> "$env_file"
+  _svc_row telemetry configured "GRAFANA_DASHBOARDS_DIR=$dir (set in $(anfs_display "$env_file"))"
+}
+
+# Store secret $3 as engine $1's setting $2 (from stdin to whatever holds it, never argv).
+# Prints where it went.
+_secret_put() {
+  local engine="$1" key="$2" value="$3"
+  case "$PARTITIA_SECRETS_STORE" in
+    local)
+      # anyway_config merges config/<name>.local.yml over <name>.yml in development only
+      # (Anyway::Settings.use_local_files). The local file is merged as it is, not by
+      # environment, so the key is top-level.
+      local rel="config/partitia_$engine.local.yml"
+      printf '%s' "$value" | ruby -ryaml -e '
+        f, k = ARGV
+        h = File.exist?(f) ? (YAML.safe_load_file(f) || {}) : {}
+        v = $stdin.read
+        exit 0 if h[k] == v
+        h[k] = v
+        File.write(f, YAML.dump(h))
+        File.chmod(0o600, f)' "$SVC_APP/$rel" "$key" || return 1
+      _gitignore_local
+      echo "$rel"
+      ;;
+    fnox)
+      local var="PARTITIA_${engine^^}_${key^^}"
+      local -a p=()
+      [[ -z "$PARTITIA_FNOX_PROVIDER" ]] || p=(-p "$PARTITIA_FNOX_PROVIDER")
+      # The bare name: fnox writes the app's fnox.toml and still reads the providers its
+      # parents' define (a path would load that file alone)
+      [[ -f "$SVC_APP/fnox.toml" ]] || : > "$SVC_APP/fnox.toml"
+      (cd "$SVC_APP" && printf '%s' "$value" | fnox -c fnox.toml set "${p[@]}" "$var" >&2) || return 1
+      echo "$var (fnox.toml)"
+      ;;
+  esac
+}
+
+# Local secrets files are never committed
+_gitignore_local() {
+  local gi="$SVC_APP/.gitignore" line="/config/*.local.yml"
+  grep -qxF "$line" "$gi" 2>/dev/null && return 0
+  local text=""
+  [[ ! -f "$gi" ]] || IFS= read -r -d '' text < "$gi" || true
+  { [[ -z "$text" || "$text" == *$'\n' ]] || echo
+    echo "# Secrets pt services stores (PARTITIA_SECRETS_STORE=local)"
+    echo "$line"; } >> "$gi"
+}
+
+# An app by name in PARTITIA_APPS_HOME, else the one we are in
+_app_arg() {
+  if [[ $# -gt 0 && -n "$1" ]]; then
+    local dir
+    dir="$(_apps_home)/$1"
+    [[ -f "$dir/config/application.rb" ]] || die "no app $1 in $(anfs_display "$(_apps_home)")"
+    echo "$dir"
+  else
+    _in_app
+  fi
+}
+
+cmd_services() {
+  command -v pcm >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "pcm is not installed (ppm install pcm)"
+  SVC_DOWN="${CLI_OPT[down]:-false}"
+  case "$PARTITIA_SECRETS_STORE" in
+    local) ;;
+    fnox) $SVC_DOWN || command -v fnox >/dev/null 2>&1 ||
+            anfs_fail "$EX_UNAVAIL" "PARTITIA_SECRETS_STORE is fnox but fnox is not installed" ;;
+    *) die "PARTITIA_SECRETS_STORE is local or fnox, not '$PARTITIA_SECRETS_STORE'" ;;
+  esac
+  SVC_APP="$(_app_arg "${1:-}")"
+  cd "$SVC_APP"
+  _need_rails
+
+  local probe tag a b c svc
+  probe="$(_rails_in runner -e development "$SERVICES_PROBE")" || die "the app did not boot (bin/rails runner -e development)"
+  SVC_SLUG="" SVC_COGNITO_SET="" SVC_ISSUER="" SVC_CLIENT_ID=""
+  declare -gA SVC_GEM_DIR=() SVC_BY=()
+  local -a order=()
+  while IFS=$'\t' read -r tag a b c; do
+    case "$tag" in
+      pt:slug) SVC_SLUG="$a" ;;
+      pt:cognito) SVC_COGNITO_SET=1 SVC_ISSUER="$a" SVC_CLIENT_ID="$b" ;;
+      pt:engine)
+        for svc in $b; do
+          [[ -n "${SVC_BY[$svc]:-}" ]] || order+=("$svc")
+          SVC_BY[$svc]+="${SVC_BY[$svc]:+ }$a"
+          SVC_GEM_DIR[$svc]="$c"
+        done ;;
+    esac
+  done <<< "$probe"
+  [[ "$SVC_SLUG" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "no usable slug for the app (got '$SVC_SLUG')"
+
+  SVC_ROWS="" SVC_FAILED=0
+  for svc in "${order[@]}"; do
+    case "$svc" in
+      authentik) _svc_authentik ;;
+      glitchtip) _svc_glitchtip ;;
+      telemetry) _svc_telemetry ;;
+      *) _svc_row "$svc" unsupported "${SVC_BY[$svc]} declares it; pt services does not know it" ;;
+    esac
+  done
+  printf '%s' "$SVC_ROWS" | anfs_table "SERVICE STATUS DETAIL" "service status detail"
+  [[ ${#order[@]} -gt 0 ]] || anfs_json_on || anfs_info "No engine in $(anfs_display "$SVC_APP") declares a service" >&2
+  [[ $SVC_FAILED -eq 0 ]] || exit 1
 }
 
 cmd_path() {

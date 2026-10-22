@@ -19,6 +19,7 @@ setup() {
   XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
   XDG_STATE_HOME="$HOME/.local/state" XDG_CACHE_HOME="$HOME/.cache"
   unset PARTITIA_APPS_HOME PARTITIA_BIND PARTITIA_PORT PARTITIA_CD_FILE ANFS_DEBUG ANFS_JSON
+  unset PARTITIA_SECRETS_STORE PARTITIA_FNOX_PROVIDER PCM_CONFIG_HOME PCM_CONTAINERS_HOME
   unset PARTITIA_CONFIG_HOME PARTITIA_DATA_HOME PARTITIA_STATE_HOME PARTITIA_CACHE_HOME
   export HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
   export ANFS_LOG=off ANFS_TABLE=tsv
@@ -56,6 +57,7 @@ engine() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"template <list|apply>"* ]]
   [[ "$output" == *"engine <new|check>"* ]]
+  [[ "$output" == *"services"* ]]
   run "$PT" bogus
   [ "$status" -eq 64 ]
 }
@@ -399,4 +401,177 @@ EOF
   [ "$(cat "$CALLS")" = "rails app:template LOCATION=$XDG_CONFIG_HOME/rails/main.rb" ]
   run "$PT" template apply nope
   [ "$status" -eq 1 ]
+}
+
+# An app at $HOME/shop whose bin/rails answers the services probe with $PROBE (default: cognito
+# and telemetry, cognito's config agreeing with pcm), and a pcm that records how it was run and
+# prints what the hooks print. The DSN's key is "sekrit": it must never be shown.
+services_app() {
+  local tgem="$HOME/gems/telemetry"
+  mkdir -p "$HOME/shop/config" "$HOME/shop/bin" "$tgem"
+  touch "$HOME/shop/config/application.rb"
+  printf 'Rails.application.routes.draw do\n  mount Partitia::Cognito::Engine => "/login-here"\nend\n' > "$HOME/shop/config/routes.rb"
+  printf '/log/*' > "$HOME/shop/.gitignore"
+  : "${PROBE:=pt:engine\tpartitia-cognito\tauthentik\t$HOME/gems/cognito\npt:engine\tpartitia-telemetry\ttelemetry glitchtip\t$tgem\npt:slug\tshop\npt:cognito\thttp://localhost:9000/application/o/shop/\tshop\n}"
+  export PROBE
+  cat > "$HOME/shop/bin/rails" <<'EOF'
+#!/usr/bin/env bash
+echo "bin/rails $1 $2 $3" >> "$CALLS"
+echo "boot noise"
+printf '%b' "$PROBE"
+EOF
+  chmod +x "$HOME/shop/bin/rails"
+  stub pcm <<'EOF'
+echo "pcm $*" >> "$CALLS"
+[[ " $* " == *" ${PCM_FAIL:-none} "* ]] && exit 1
+case "$1 $2" in
+  "provision authentik") printf 'ISSUER=http://localhost:9000/application/o/shop/\nCLIENT_ID=shop\nCLIENT_TYPE=public\n' ;;
+  "provision glitchtip") printf 'DSN=http://sekrit@localhost:8000/3\nINTERNAL_DSN=http://sekrit@glitchtip_web_1:8000/3\nORG=partitia\nPROJECT=shop\nURL=http://localhost:8000/partitia/issues?project=3\n' ;;
+esac
+exit 0
+EOF
+  # Dashboards come from the telemetry gem's checkout
+  git -C "$tgem" init -q
+  cd "$HOME/shop"
+}
+
+@test "services provisions each declared service through pcm, for the app" {
+  services_app
+  PARTITIA_PORT=4000 run --separate-stderr "$PT" services
+  [ "$status" -eq 0 ]
+  grep -qx "bin/rails runner -e development" "$CALLS"
+  grep -qx "pcm provision authentik --as partitia/shop slug=shop redirect=http://localhost:4000/login-here/callback" "$CALLS"
+  grep -qx "pcm provision glitchtip --as partitia/shop org=partitia project=shop" "$CALLS"
+  [ "${lines[0]}" = "authentik"$'\t'"provisioned"$'\t'"http://localhost:9000/application/o/shop/" ]
+  [[ "${lines[1]}" == "telemetry"$'\t'"configured"$'\t'"GRAFANA_DASHBOARDS_DIR=$HOME/gems/telemetry/dashboards"* ]]
+  [ "${lines[2]}" = "glitchtip"$'\t'"provisioned"$'\t'"error_dsn in config/partitia_telemetry.local.yml" ]
+  [ "${#lines[@]}" -eq 3 ]
+  [[ "$output$stderr" != *sekrit* ]]
+  run env -u ANFS_TABLE "$PT" services --json
+  [[ "$output" == '[{"service":"authentik","status":"provisioned",'* ]]
+  [[ "$output" != *sekrit* ]]
+}
+
+@test "services puts the DSN in a gitignored local yml, merging, once" {
+  services_app
+  printf 'service_name: shop\n' > config/partitia_telemetry.local.yml
+  run "$PT" services
+  [ "$status" -eq 0 ]
+  run ruby -ryaml -e 'p YAML.load_file("config/partitia_telemetry.local.yml")'
+  [ "$output" = '{"service_name" => "shop", "error_dsn" => "http://sekrit@localhost:8000/3"}' ]
+  [ "$(stat -c %a config/partitia_telemetry.local.yml 2>/dev/null || stat -f %Lp config/partitia_telemetry.local.yml)" = 600 ]
+  [ "$(grep -cxF '/config/*.local.yml' .gitignore)" -eq 1 ]
+  [ "$(head -n 1 .gitignore)" = "/log/*" ]
+  run "$PT" services
+  [ "$(grep -cxF '/config/*.local.yml' .gitignore)" -eq 1 ]
+}
+
+@test "services points pcm's telemetry at the gem's dashboards once, keeping a value set" {
+  services_app
+  local env="$XDG_CONFIG_HOME/pcm/containers/telemetry/local.env"
+  run "$PT" services
+  [ -f "$HOME/gems/telemetry/dashboards/.keep" ]
+  [ "$(cat "$env")" = "GRAFANA_DASHBOARDS_DIR=$HOME/gems/telemetry/dashboards" ]
+  run "$PT" services
+  [ "$(wc -l < "$env" | tr -d ' ')" = 1 ]
+  echo "GRAFANA_DASHBOARDS_DIR=/mine" > "$env"
+  run "$PT" services
+  [[ "$output" == *"telemetry"$'\t'"configured"$'\t'"GRAFANA_DASHBOARDS_DIR=/mine"* ]]
+  [ "$(cat "$env")" = "GRAFANA_DASHBOARDS_DIR=/mine" ]
+  PCM_CONTAINERS_HOME="$HOME/pcmc" run "$PT" services
+  [ -f "$HOME/pcmc/telemetry/local.env" ]
+}
+
+@test "services reports a cognito config that disagrees with pcm, and exits 1" {
+  PROBE='pt:engine\tpartitia-cognito\tauthentik\t/x\npt:slug\tshop\npt:cognito\thttp://idp.example/\tshop\n'
+  services_app
+  run --separate-stderr "$PT" services
+  [ "$status" -eq 1 ]
+  [ "$output" = "authentik"$'\t'"mismatch"$'\t'"development config: issuer http://idp.example/, pcm's http://localhost:9000/application/o/shop/" ]
+}
+
+@test "services: an unknown service is unsupported; no services, nothing to do" {
+  PROBE='pt:engine\tpartitia-mail\tmailpit\t/x\npt:slug\tshop\n'
+  services_app
+  run --separate-stderr "$PT" services
+  [ "$status" -eq 0 ]
+  [ "$output" = "mailpit"$'\t'"unsupported"$'\t'"partitia-mail declares it; pt services does not know it" ]
+  ! grep -q '^pcm provision' "$CALLS"
+  PROBE='pt:slug\tshop\n' run --separate-stderr "$PT" services
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"No engine in ~/shop declares a service"* ]]
+}
+
+@test "services --down deprovisions with the same settings and stores nothing" {
+  services_app
+  run --separate-stderr "$PT" services --down
+  [ "$status" -eq 0 ]
+  grep -qx "pcm deprovision authentik --as partitia/shop slug=shop redirect=http://localhost:3000/login-here/callback" "$CALLS"
+  grep -qx "pcm deprovision glitchtip --as partitia/shop org=partitia project=shop" "$CALLS"
+  [ "${lines[0]}" = "authentik"$'\t'"deprovisioned"$'\t'"slug shop" ]
+  [ "${lines[1]}" = "glitchtip"$'\t'"deprovisioned"$'\t'"project partitia/shop" ]
+  [ "${#lines[@]}" -eq 2 ]
+  [ ! -e config/partitia_telemetry.local.yml ]
+  [ ! -e "$XDG_CONFIG_HOME/pcm/containers/telemetry/local.env" ]
+  PCM_FAIL=glitchtip run --separate-stderr "$PT" services --down
+  [ "$status" -eq 1 ]
+  [ "${lines[1]}" = "glitchtip"$'\t'"failed"$'\t'"pcm deprovision glitchtip exited 1" ]
+}
+
+@test "services fails a row when pcm fails, and refuses an unknown secrets store" {
+  services_app
+  PCM_FAIL=authentik run --separate-stderr "$PT" services
+  [ "$status" -eq 1 ]
+  [ "${lines[0]}" = "authentik"$'\t'"failed"$'\t'"pcm provision authentik exited 1" ]
+  [ "${lines[2]}" = "glitchtip"$'\t'"provisioned"$'\t'"error_dsn in config/partitia_telemetry.local.yml" ]
+  : > "$CALLS"
+  PARTITIA_SECRETS_STORE=vault run "$PT" services
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"PARTITIA_SECRETS_STORE is local or fnox, not 'vault'"* ]]
+  [ ! -s "$CALLS" ]
+}
+
+@test "services with the fnox store pipes the DSN to fnox set in the app's fnox.toml" {
+  services_app
+  stub fnox <<'EOF'
+echo "fnox $* in $PWD stdin=$(cat)" >> "$CALLS.fnox"
+echo "fnox $*" >> "$CALLS"
+EOF
+  PARTITIA_SECRETS_STORE=fnox run --separate-stderr "$PT" services
+  [ "$status" -eq 0 ]
+  [ "${lines[2]}" = "glitchtip"$'\t'"provisioned"$'\t'"error_dsn in PARTITIA_TELEMETRY_ERROR_DSN (fnox.toml)" ]
+  grep -qx "fnox -c fnox.toml set PARTITIA_TELEMETRY_ERROR_DSN" "$CALLS"
+  [ "$(cat "$CALLS.fnox")" = "fnox -c fnox.toml set PARTITIA_TELEMETRY_ERROR_DSN in $HOME/shop stdin=http://sekrit@localhost:8000/3" ]
+  [ -f fnox.toml ]
+  [ ! -e config/partitia_telemetry.local.yml ]
+  [[ "$output$stderr" != *sekrit* ]]
+  PARTITIA_SECRETS_STORE=fnox PARTITIA_FNOX_PROVIDER=op run "$PT" services
+  grep -qx "fnox -c fnox.toml set -p op PARTITIA_TELEMETRY_ERROR_DSN" "$CALLS"
+}
+
+@test "services <app> is an app in PARTITIA_APPS_HOME" {
+  services_app
+  mkdir -p "$HOME/apps"
+  mv "$HOME/shop" "$HOME/apps/shop"
+  cd "$HOME"
+  PARTITIA_APPS_HOME="$HOME/apps" run --separate-stderr "$PT" services shop
+  [ "$status" -eq 0 ]
+  [ -f "$HOME/apps/shop/config/partitia_telemetry.local.yml" ]
+  PARTITIA_APPS_HOME="$HOME/apps" run "$PT" services nope
+  [ "$status" -eq 1 ]
+  run "$PT" services
+  [[ "$output" == *"not in a Rails app or engine"* ]]
+}
+
+@test "server runs under fnox exec when the app has a fnox.toml" {
+  mkdir -p "$HOME/app/config"
+  touch "$HOME/app/config/application.rb" "$HOME/app/fnox.toml"
+  stub fnox <<'EOF'
+echo "fnox $*" >> "$CALLS"
+EOF
+  cd "$HOME/app"
+  run "$PT" server 4126
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "fnox exec -- rails server -b 0.0.0.0 -p 4126" ]
 }
