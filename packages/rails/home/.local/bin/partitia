@@ -38,6 +38,7 @@ anfs_tool_paths partitia
 : "${PARTITIA_PORT:=3000}"
 : "${PARTITIA_SECRETS_STORE:=local}"
 : "${PARTITIA_FNOX_PROVIDER:=}"
+: "${PARTITIA_SMOKE_TIMEOUT:=120}"
 RAILS_TEMPLATES_HOME="$XDG_CONFIG_HOME/rails"
 
 EX_UNAVAIL=69
@@ -77,6 +78,12 @@ cli_cmd services "Provision the pcm services the app's engines declare (gemspec 
 partitia.services), through pcm provision: SERVICE STATUS DETAIL. Secrets go to
 PARTITIA_SECRETS_STORE, never to the screen. Exit 1 if any failed or disagree" \
   --opt "--down: Deprovision them instead (pcm deprovision; starts nothing)" --arg "[app]"
+cli_cmd smoke "The D6 acceptance, cheap, against the app as served (pt services ran, pt server
+is serving it): /up, /auth/login to the IdP, a forced error in GlitchTip, a trace in Tempo:
+CHECK STATUS DETAIL. Exit 1 if any fail" \
+  --opt "--url URL: The app's base URL (default http://localhost:PARTITIA_PORT)" \
+  --opt "--timeout SECONDS: How long to wait for GlitchTip and Tempo (default PARTITIA_SMOKE_TIMEOUT)" \
+  --arg "[app]"
 cli_cmd path "Print an app's dir; without one, the other end of an engine and its dummy
 (the dummy from anywhere in the engine, the engine from anywhere in the dummy)" \
   --arg "[app]"
@@ -100,6 +107,8 @@ partitia.local.env; the environment wins):
                       config/partitia_<engine>.local.yml, gitignored) or fnox
                       (fnox set, in the app's fnox.toml)
   PARTITIA_FNOX_PROVIDER  The fnox provider for fnox (default: fnox's default)
+  PARTITIA_SMOKE_TIMEOUT  Seconds smoke waits for an error in GlitchTip and a
+                      trace in Tempo (default 120; Tempo takes about 30)
 
 `server` runs under `fnox exec` when the app has a fnox.toml.
 EOF
@@ -555,8 +564,12 @@ _svc_glitchtip() {
   local rc=0 args=(org=partitia "project=$SVC_SLUG")
   if $SVC_DOWN; then
     _svc_pcm deprovision glitchtip "${args[@]}" || rc=$?
-    if [[ $rc -eq 0 ]]; then _svc_row glitchtip deprovisioned "project partitia/$SVC_SLUG"
-    else _svc_row glitchtip failed "pcm deprovision glitchtip exited $rc"; fi
+    [[ $rc -eq 0 ]] || { _svc_row glitchtip failed "pcm deprovision glitchtip exited $rc"; return 0; }
+    # The project is gone, so is its DSN: take it out of the store too
+    local gone
+    gone="$(_secret_delete telemetry error_dsn)" ||
+      { _svc_row glitchtip failed "project partitia/$SVC_SLUG gone; error_dsn not removed ($PARTITIA_SECRETS_STORE)"; return 0; }
+    _svc_row glitchtip deprovisioned "project partitia/$SVC_SLUG${gone:+; error_dsn removed from $gone}"
     return 0
   fi
   _svc_pcm provision glitchtip "${args[@]}" || rc=$?
@@ -623,6 +636,32 @@ _secret_put() {
       # parents' define (a path would load that file alone)
       [[ -f "$SVC_APP/fnox.toml" ]] || : > "$SVC_APP/fnox.toml"
       (cd "$SVC_APP" && printf '%s' "$value" | fnox -c fnox.toml set "${p[@]}" "$var" >&2) || return 1
+      echo "$var (fnox.toml)"
+      ;;
+  esac
+}
+
+# Remove engine $1's setting $2 from the store. Prints where it was; nothing when it was not there.
+_secret_delete() {
+  local engine="$1" key="$2"
+  case "$PARTITIA_SECRETS_STORE" in
+    local)
+      local rel="config/partitia_$engine.local.yml"
+      [[ -f "$SVC_APP/$rel" ]] || return 0
+      # Prints the file when the key was there; deletes the file when nothing is left in it
+      ruby -ryaml -e '
+        f, k, rel = ARGV
+        h = YAML.safe_load_file(f) || {}
+        exit 0 unless h.key?(k)
+        h.delete(k)
+        h.empty? ? File.delete(f) : File.write(f, YAML.dump(h))
+        puts rel' "$SVC_APP/$rel" "$key" "$rel" || return 1
+      ;;
+    fnox)
+      local var="PARTITIA_${engine^^}_${key^^}"
+      # Only the app's own fnox.toml, where services put it (fnox remove fails on a missing key)
+      grep -qw "$var" "$SVC_APP/fnox.toml" 2>/dev/null || return 0
+      (cd "$SVC_APP" && fnox -c fnox.toml remove "$var" >&2) || return 1
       echo "$var (fnox.toml)"
       ;;
   esac
@@ -695,6 +734,167 @@ cmd_services() {
   printf '%s' "$SVC_ROWS" | anfs_table "SERVICE STATUS DETAIL" "service status detail"
   [[ ${#order[@]} -gt 0 ]] || anfs_json_on || anfs_info "No engine in $(anfs_display "$SVC_APP") declares a service" >&2
   [[ $SVC_FAILED -eq 0 ]] || exit 1
+}
+
+# --- smoke: the D6 acceptance, cheap (curl + pcm exec) -------------------------------------------
+
+# One development boot: the slug (as services has it), the OTel service.name, whether error
+# reporting is on (never the DSN) and cognito's issuer
+SMOKE_PROBE='
+slug = Rails.application.class.module_parent_name.underscore.dasherize.gsub(/[^a-z0-9_-]/, "-")
+puts ["pt:slug", slug].join("\t")
+if defined?(Partitia::Telemetry::Config)
+  t = Partitia::Telemetry::Config.new
+  puts ["pt:service", (t.sdk_service_name || ENV["OTEL_SERVICE_NAME"]).to_s].join("\t")
+  puts ["pt:errors", t.error_reporting? && defined?(Sentry) && Sentry.initialized? ? "on" : "off"].join("\t")
+end
+puts ["pt:cognito", Partitia::Cognito::Config.new.issuer.to_s].join("\t") if defined?(Partitia::Cognito::Config)
+'
+
+# The forced error: through the Rails error reporter, as the app reports one (sentry-rails sends
+# it, and flushes at exit). One message, so GlitchTip keeps one issue; the run is in its context
+SMOKE_ERROR='Rails.error.report(RuntimeError.new("pt smoke: a forced error"), handled: true, source: "pt.smoke", context: { pt_smoke: ARGV.first })'
+
+_smoke_row() {
+  SMOKE_ROWS+="$(anfs_row "$1" "$2" "${3:-}")"$'\n'
+  [[ "$2" != fail ]] || SMOKE_FAILED=1
+}
+
+# The app's development boot, under fnox exec when it keeps its secrets there (as server does)
+_smoke_rails() {
+  local -a under=()
+  [[ ! -f fnox.toml ]] || ! command -v fnox >/dev/null 2>&1 || under=(fnox exec --)
+  if [[ -x bin/rails ]]; then "${under[@]}" bin/rails runner -e development "$@"
+  else "${under[@]}" rails runner -e development "$@"; fi
+}
+
+# Events in the app's GlitchTip project (org partitia, project <slug>, as services provisions it)
+_smoke_glitchtip_count() {
+  local out n
+  out="$(pcm exec -s web glitchtip -- ./manage.py shell -c "
+from apps.issue_events.models import IssueEvent
+from apps.projects.models import Project
+if Project.objects.filter(organization__slug='partitia', slug='$SMOKE_SLUG').exists():
+    print('pt:count', IssueEvent.objects.filter(issue__project__organization__slug='partitia', issue__project__slug='$SMOKE_SLUG').count())
+else:
+    print('pt:count none')" 2>/dev/null)" || return 1
+  n="$(sed -nE 's/^pt:count ([0-9]+|none)$/\1/p' <<< "$out" | sed -n '$p')"
+  [[ -n "$n" ]] || return 1
+  echo "$n"
+}
+
+# The newest trace for the service that started at or after $1 (epoch seconds), from Tempo's API
+# inside the telemetry service (Tempo publishes no port): "<trace id> <root span name>"
+_smoke_tempo_trace() {
+  local since="$1" qs
+  qs="$(ruby -ruri -e 'print URI.encode_www_form(q: %({resource.service.name="#{ARGV[0]}"}), start: ARGV[1].to_i - 60, end: Time.now.to_i + 60, limit: 50)' "$SMOKE_SERVICE" "$since")"
+  pcm exec -s grafana telemetry -- wget -qO- "http://tempo:3200/api/search?$qs" 2>/dev/null |
+    ruby -rjson -e '
+      since = ARGV[0].to_i * 1_000_000_000
+      t = (JSON.parse($stdin.read)["traces"] || []).select { |x| x["startTimeUnixNano"].to_i >= since }
+                                                  .max_by { |x| x["startTimeUnixNano"].to_i }
+      t ? puts("#{t["traceID"]} #{t["rootTraceName"]}") : exit(1)' "$since"
+}
+
+cmd_smoke() {
+  command -v pcm >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "pcm is not installed (ppm install pcm)"
+  command -v curl >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "curl is not installed"
+  local url="${CLI_OPT[url]:-http://localhost:$PARTITIA_PORT}" timeout="${CLI_OPT[timeout]:-$PARTITIA_SMOKE_TIMEOUT}"
+  url="${url%/}"
+  [[ "$url" =~ ^https?://[^/]+$ ]] || anfs_fail "$CLI_EX_USAGE" "not a base URL: $url (http://host:port)"
+  [[ "$timeout" =~ ^[0-9]+$ ]] || anfs_fail "$CLI_EX_USAGE" "not a number of seconds: $timeout"
+  SVC_APP="$(_app_arg "${1:-}")"
+  cd "$SVC_APP"
+  _need_rails
+
+  local probe tag a issuer="" cognito=false errors=off since
+  probe="$(_smoke_rails "$SMOKE_PROBE")" || die "the app did not boot (bin/rails runner -e development)"
+  SMOKE_SLUG="" SMOKE_SERVICE="" SMOKE_ROWS="" SMOKE_FAILED=0
+  while IFS=$'\t' read -r tag a; do
+    case "$tag" in
+      pt:slug) SMOKE_SLUG="$a" ;;
+      pt:service) SMOKE_SERVICE="$a" ;;
+      pt:errors) errors="$a" ;;
+      pt:cognito) cognito=true issuer="$a" ;;
+    esac
+  done <<< "$probe"
+  [[ "$SMOKE_SLUG" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "no usable slug for the app (got '$SMOKE_SLUG')"
+  since="$(date +%s)"
+
+  # /up: the app is being served
+  local code
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$url/up" || true)"
+  if [[ "$code" == 200 ]]; then _smoke_row /up ok "200 from $url"
+  elif [[ "$code" == 000 ]]; then _smoke_row /up fail "nothing at $url (pt server; --url)"
+  else _smoke_row /up fail "$code from $url/up, not 200"; fi
+
+  # The sign-in redirect: to the issuer's host, never printing the URL (it carries state and PKCE)
+  if $cognito; then
+    local login location want got
+    login="$url$(_cognito_mount)/login"
+    read -r code location < <(curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' --max-time 15 "$login" || echo 000)
+    want="$(sed -nE 's|^(https?://[^/]+).*|\1|p' <<< "$issuer")"
+    got="$(sed -nE 's|^(https?://[^/]+).*|\1|p' <<< "${location:-}")"
+    if [[ "$code" == 302 && -n "$want" && "$got" == "$want" ]]; then
+      _smoke_row "${login#"$url"}" ok "302 to $got (the issuer's host)"
+    elif [[ "$code" == 302 ]]; then
+      _smoke_row "${login#"$url"}" fail "302 to ${got:-nowhere}, not the issuer's host ${want:-(no issuer)}"
+    elif [[ "$code" == 000 ]]; then
+      _smoke_row "${login#"$url"}" fail "no answer from $url"
+    else
+      _smoke_row "${login#"$url"}" fail "$code, not a 302 to the IdP"
+    fi
+  else
+    _smoke_row /auth/login skip "no partitia-cognito in the app"
+  fi
+
+  # A forced error, counted in GlitchTip before and after. The async rows: status and detail,
+  # added in this order once both are known.
+  local before="" after="" err_state=wait err_row=""
+  if [[ "$errors" != on ]]; then
+    err_row="fail${ANFS_US}error reporting is off in the app: no error_dsn (pt services)"
+  elif ! before="$(_smoke_glitchtip_count)"; then
+    err_row="fail${ANFS_US}GlitchTip did not answer (pcm exec glitchtip; pt services)"
+  elif [[ "$before" == none ]]; then
+    err_row="fail${ANFS_US}no GlitchTip project partitia/$SMOKE_SLUG (pt services)"
+  elif ! _smoke_rails "$SMOKE_ERROR" "$(date +%s)-$$" >/dev/null 2>&1; then
+    err_row="fail${ANFS_US}bin/rails runner could not report the error"
+  fi
+  [[ -z "$err_row" ]] || err_state=done
+
+  # A trace for the service: the app's spans from the requests above
+  local trace="" trace_state=wait trace_row=""
+  if [[ -z "$SMOKE_SERVICE" ]]; then
+    trace_state=done trace_row="fail${ANFS_US}no service.name (partitia-telemetry is not in the app)"
+  fi
+
+  # Poll both until they land or time runs out
+  local deadline=$(( $(date +%s) + timeout ))
+  while [[ "$err_state" == wait || "$trace_state" == wait ]]; do
+    if [[ "$err_state" == wait ]]; then
+      after="$(_smoke_glitchtip_count || true)"
+      if [[ "$after" =~ ^[0-9]+$ && "$after" -gt "$before" ]]; then
+        err_state=done err_row="ok${ANFS_US}event in GlitchTip partitia/$SMOKE_SLUG ($before -> $after)"
+      fi
+    fi
+    if [[ "$trace_state" == wait ]] && trace="$(_smoke_tempo_trace "$since")"; then
+      trace_state=done trace_row="ok${ANFS_US}${trace%% *} (${trace#* }) for service.name $SMOKE_SERVICE"
+    fi
+    [[ "$err_state" == wait || "$trace_state" == wait ]] || break
+    if [[ $(date +%s) -ge $deadline ]]; then
+      [[ "$err_state" != wait ]] ||
+        err_row="fail${ANFS_US}no new event in GlitchTip partitia/$SMOKE_SLUG after ${timeout}s ($before before)"
+      [[ "$trace_state" != wait ]] ||
+        trace_row="fail${ANFS_US}no trace for service.name $SMOKE_SERVICE in Tempo after ${timeout}s (pcm up telemetry)"
+      break
+    fi
+    sleep 2
+  done
+
+  _smoke_row error "${err_row%%"$ANFS_US"*}" "${err_row#*"$ANFS_US"}"
+  _smoke_row trace "${trace_row%%"$ANFS_US"*}" "${trace_row#*"$ANFS_US"}"
+  printf '%s' "$SMOKE_ROWS" | anfs_table "CHECK STATUS DETAIL" "check status detail"
+  [[ $SMOKE_FAILED -eq 0 ]] || exit 1
 }
 
 cmd_path() {

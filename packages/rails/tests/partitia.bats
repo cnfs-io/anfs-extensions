@@ -19,7 +19,7 @@ setup() {
   XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
   XDG_STATE_HOME="$HOME/.local/state" XDG_CACHE_HOME="$HOME/.cache"
   unset PARTITIA_APPS_HOME PARTITIA_BIND PARTITIA_PORT PARTITIA_CD_FILE ANFS_DEBUG ANFS_JSON
-  unset PARTITIA_SECRETS_STORE PARTITIA_FNOX_PROVIDER PCM_CONFIG_HOME PCM_CONTAINERS_HOME
+  unset PARTITIA_SECRETS_STORE PARTITIA_FNOX_PROVIDER PARTITIA_SMOKE_TIMEOUT PCM_CONFIG_HOME PCM_CONTAINERS_HOME
   unset PARTITIA_CONFIG_HOME PARTITIA_DATA_HOME PARTITIA_STATE_HOME PARTITIA_CACHE_HOME
   export HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
   export ANFS_LOG=off ANFS_TABLE=tsv
@@ -58,6 +58,7 @@ engine() {
   [[ "$output" == *"template <list|apply>"* ]]
   [[ "$output" == *"engine <new|check>"* ]]
   [[ "$output" == *"services"* ]]
+  [[ "$output" == *"smoke"* ]]
   run "$PT" bogus
   [ "$status" -eq 64 ]
 }
@@ -574,4 +575,156 @@ EOF
   run "$PT" server 4126
   [ "$status" -eq 0 ]
   [ "$(cat "$CALLS")" = "fnox exec -- rails server -b 0.0.0.0 -p 4126" ]
+}
+
+@test "services --down takes the DSN out of the local store, and the file once it is empty" {
+  services_app
+  run "$PT" services
+  [ -f config/partitia_telemetry.local.yml ]
+  run --separate-stderr "$PT" services --down
+  [ "$status" -eq 0 ]
+  [ "${lines[1]}" = "glitchtip"$'\t'"deprovisioned"$'\t'"project partitia/shop; error_dsn removed from config/partitia_telemetry.local.yml" ]
+  [ ! -e config/partitia_telemetry.local.yml ]
+  printf 'service_name: shop\nerror_dsn: http://sekrit@localhost:8000/3\n' > config/partitia_telemetry.local.yml
+  run --separate-stderr "$PT" services --down
+  run ruby -ryaml -e 'p YAML.load_file("config/partitia_telemetry.local.yml")'
+  [ "$output" = '{"service_name" => "shop"}' ]
+  # Nothing there: nothing to say, and still deprovisioned
+  run --separate-stderr "$PT" services --down
+  [ "${lines[1]}" = "glitchtip"$'\t'"deprovisioned"$'\t'"project partitia/shop" ]
+  [[ "$output$stderr" != *sekrit* ]]
+}
+
+@test "services --down with the fnox store runs fnox remove in the app's fnox.toml, only when it is there" {
+  services_app
+  stub fnox <<'EOF2'
+echo "fnox $* in $PWD" >> "$CALLS"
+EOF2
+  PARTITIA_SECRETS_STORE=fnox run --separate-stderr "$PT" services --down
+  [ "$status" -eq 0 ]
+  ! grep -q '^fnox' "$CALLS"
+  printf '[secrets]\nPARTITIA_TELEMETRY_ERROR_DSN = { provider = "op", value = "x" }\n' > fnox.toml
+  PARTITIA_SECRETS_STORE=fnox run --separate-stderr "$PT" services --down
+  [ "$status" -eq 0 ]
+  grep -qx "fnox -c fnox.toml remove PARTITIA_TELEMETRY_ERROR_DSN in $HOME/shop" "$CALLS"
+  [ "${lines[1]}" = "glitchtip"$'\t'"deprovisioned"$'\t'"project partitia/shop; error_dsn removed from PARTITIA_TELEMETRY_ERROR_DSN (fnox.toml)" ]
+  stub fnox <<'EOF2'
+exit 1
+EOF2
+  PARTITIA_SECRETS_STORE=fnox run --separate-stderr "$PT" services --down
+  [ "$status" -eq 1 ]
+  [ "${lines[1]}" = "glitchtip"$'\t'"failed"$'\t'"project partitia/shop gone; error_dsn not removed (fnox)" ]
+}
+
+# An app at $HOME/shop served at localhost:3000 (curl), with GlitchTip and Tempo behind pcm exec.
+# bin/rails answers the smoke probe with $PROBE and records the forced error; GlitchTip's count
+# goes up once it was reported. The IdP's redirect carries "sekrit" state: it must never show.
+smoke_app() {
+  mkdir -p "$HOME/shop/config" "$HOME/shop/bin"
+  touch "$HOME/shop/config/application.rb"
+  printf 'Rails.application.routes.draw do\n  mount Partitia::Cognito::Engine => "/login-here"\nend\n' > "$HOME/shop/config/routes.rb"
+  : "${PROBE:=pt:slug\tshop\npt:service\tshop\npt:errors\ton\npt:cognito\thttp://localhost:9000/application/o/shop/\n}"
+  export PROBE REPORTED="$BATS_TEST_TMPDIR/reported"
+  cat > "$HOME/shop/bin/rails" <<'EOF2'
+#!/usr/bin/env bash
+if [[ "$3 $4" == *Rails.error.report* ]]; then
+  echo "bin/rails $1 $2 $3 error $5" >> "$CALLS"
+  touch "$REPORTED"
+else
+  echo "bin/rails $1 $2 $3 probe" >> "$CALLS"
+  echo "boot noise"
+  printf '%b' "$PROBE"
+fi
+EOF2
+  chmod +x "$HOME/shop/bin/rails"
+  stub curl <<'EOF2'
+url="${*: -1}"
+echo "curl $url" >> "$CALLS"
+case "$url" in
+  */up) printf '%s' "${UP_CODE:-200}" ;;
+  */login) printf '%s\n' "${LOGIN:-302 http://localhost:9000/application/o/authorize/?client_id=shop&state=sekrit}" ;;
+esac
+EOF2
+  stub pcm <<'EOF2'
+case "$*" in
+  "exec -s web glitchtip -- ./manage.py shell -c "*)
+    echo "pcm exec glitchtip" >> "$CALLS"
+    [[ "$*" == *"slug='shop'"* ]] || exit 3
+    [[ -z "${GT_FAIL:-}" ]] || exit 1
+    echo "Warning: noise"
+    if [[ -n "${GT_COUNT:-}" ]]; then echo "pt:count $GT_COUNT"
+    elif [[ -f "$REPORTED" ]]; then echo "pt:count 4"
+    else echo "pt:count 3"; fi ;;
+  "exec -s grafana telemetry -- wget -qO- "*)
+    echo "pcm exec telemetry ${*: -1}" >> "$CALLS"
+    if [[ -n "${TEMPO_EMPTY:-}" ]]; then echo '{"traces":[]}'
+    else
+      printf '{"traces":[{"traceID":"old","rootTraceName":"x","startTimeUnixNano":"1000"},{"traceID":"abc123","rootTraceName":"partitia_cognito.sessions_controller.login_start","startTimeUnixNano":"%s000000000"}]}\n' "$(( $(date +%s) + 5 ))"
+    fi ;;
+  *) echo "pcm $*" >> "$CALLS"; exit 2 ;;
+esac
+EOF2
+  cd "$HOME/shop"
+}
+
+@test "smoke checks /up, the login redirect, an error in GlitchTip and a trace in Tempo" {
+  smoke_app
+  run --separate-stderr "$PT" smoke
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "/up"$'\t'"ok"$'\t'"200 from http://localhost:3000" ]
+  [ "${lines[1]}" = "/login-here/login"$'\t'"ok"$'\t'"302 to http://localhost:9000 (the issuer's host)" ]
+  [ "${lines[2]}" = "error"$'\t'"ok"$'\t'"event in GlitchTip partitia/shop (3 -> 4)" ]
+  [ "${lines[3]}" = "trace"$'\t'"ok"$'\t'"abc123 (partitia_cognito.sessions_controller.login_start) for service.name shop" ]
+  [ "${#lines[@]}" -eq 4 ]
+  [[ "$output$stderr" != *sekrit* ]]
+  grep -qx "bin/rails runner -e development probe" "$CALLS"
+  grep -q "^bin/rails runner -e development error [0-9]*-[0-9]*$" "$CALLS"
+  grep -qx "curl http://localhost:3000/login-here/login" "$CALLS"
+  # Tempo is asked for the service, inside the telemetry service (no published port)
+  grep -q '^pcm exec telemetry http://tempo:3200/api/search?q=%7Bresource.service.name%3D%22shop%22%7D&' "$CALLS"
+  # The count is taken before the error is reported
+  [ "$(grep -m1 -nE '^(pcm exec glitchtip|bin/rails .* error)' "$CALLS" | cut -d: -f2)" = "pcm exec glitchtip" ]
+  run env -u ANFS_TABLE "$PT" smoke --url http://127.0.0.1:4100/ --json
+  [[ "$output" == '[{"check":"/up","status":"ok","detail":"200 from http://127.0.0.1:4100"},'* ]]
+}
+
+@test "smoke fails each check that does not hold, with what to do, and exits 1" {
+  smoke_app
+  UP_CODE=000 LOGIN="302 http://evil.example/authorize?state=sekrit" GT_COUNT=none TEMPO_EMPTY=1 \
+    run --separate-stderr "$PT" smoke --timeout 0
+  [ "$status" -eq 1 ]
+  [ "${lines[0]}" = "/up"$'\t'"fail"$'\t'"nothing at http://localhost:3000 (pt server; --url)" ]
+  [ "${lines[1]}" = "/login-here/login"$'\t'"fail"$'\t'"302 to http://evil.example, not the issuer's host http://localhost:9000" ]
+  [ "${lines[2]}" = "error"$'\t'"fail"$'\t'"no GlitchTip project partitia/shop (pt services)" ]
+  [ "${lines[3]}" = "trace"$'\t'"fail"$'\t'"no trace for service.name shop in Tempo after 0s (pcm up telemetry)" ]
+  [[ "$output$stderr" != *sekrit* ]]
+  ! grep -q ' error ' "$CALLS"
+  UP_CODE=503 LOGIN="200 " GT_FAIL=1 run --separate-stderr "$PT" smoke --timeout 0
+  [ "${lines[0]}" = "/up"$'\t'"fail"$'\t'"503 from http://localhost:3000/up, not 200" ]
+  [ "${lines[1]}" = "/login-here/login"$'\t'"fail"$'\t'"200, not a 302 to the IdP" ]
+  [ "${lines[2]}" = "error"$'\t'"fail"$'\t'"GlitchTip did not answer (pcm exec glitchtip; pt services)" ]
+}
+
+@test "smoke waits for GlitchTip up to the timeout; error reporting off and no cognito are said" {
+  smoke_app
+  GT_COUNT=3 run --separate-stderr "$PT" smoke --timeout 1
+  [ "$status" -eq 1 ]
+  [ "${lines[2]}" = "error"$'\t'"fail"$'\t'"no new event in GlitchTip partitia/shop after 1s (3 before)" ]
+  [ "${lines[3]}" = "trace"$'\t'"ok"$'\t'"abc123 (partitia_cognito.sessions_controller.login_start) for service.name shop" ]
+  : > "$CALLS"
+  PROBE='pt:slug\tshop\npt:service\tshop\npt:errors\toff\n' run --separate-stderr "$PT" smoke
+  [ "$status" -eq 1 ]
+  [ "${lines[1]}" = "/auth/login"$'\t'"skip"$'\t'"no partitia-cognito in the app" ]
+  [ "${lines[2]}" = "error"$'\t'"fail"$'\t'"error reporting is off in the app: no error_dsn (pt services)" ]
+  ! grep -q 'glitchtip\| error ' "$CALLS"
+}
+
+@test "smoke refuses a URL that is not a base URL and a timeout that is not seconds" {
+  smoke_app
+  run "$PT" smoke --url http://localhost:3000/up
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"not a base URL"* ]]
+  run "$PT" smoke --timeout soon
+  [ "$status" -eq 64 ]
+  [ ! -s "$CALLS" ]
 }
