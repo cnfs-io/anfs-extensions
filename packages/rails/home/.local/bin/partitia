@@ -1,0 +1,312 @@
+#!/usr/bin/env bash
+# partitia — create, run and work in the Rails apps and engines built on Partitia
+#
+# Apps are made by `rails new` with the templates in ~/.config/rails (railsrc applies them); an
+# app's recipe is <name>.yml beside it in PARTITIA_APPS_HOME, which the templates read as their
+# answers. Engines are `rails plugin new` with the same templates.
+set -euo pipefail
+# A job's copy of this tool runs instead when ANFS_WORK names one (lib/anfs/work.sh)
+[ -z "${ANFS_WORK:-}" ] || [ ! -f "$HOME/.local/lib/anfs/work.sh" ] || . "$HOME/.local/lib/anfs/work.sh"
+
+# Paths, messages, the log and the command line come from anfs
+if [[ ! -f "$HOME/.local/lib/anfs/paths.sh" ]]; then
+  echo "partitia: ~/.local/lib/anfs is missing or out of date; install core/anfs again" >&2
+  exit 69
+fi
+# The bash floor, first: re-execs under bash 5 when this is macOS's 3.2
+# shellcheck source=/dev/null
+source "$HOME/.local/lib/anfs/bash.sh"
+# shellcheck source=/dev/null
+source "$HOME/.local/lib/anfs/paths.sh"
+if [[ ! -f "$ANFS_LIB_DIR/table.sh" ]]; then
+  echo "partitia: $ANFS_LIB_DIR is out of date; install core/anfs again" >&2
+  exit 69
+fi
+# shellcheck source=/dev/null
+source "$ANFS_LIB_DIR/log.sh"
+# shellcheck source=/dev/null
+source "$ANFS_LIB_DIR/cli.sh"
+# shellcheck source=/dev/null
+source "$ANFS_LIB_DIR/table.sh"
+# The config group (lib/anfs/config.sh), when core has it
+# shellcheck source=/dev/null
+if [[ -f "$ANFS_LIB_DIR/config.sh" ]]; then source "$ANFS_LIB_DIR/config.sh"; fi
+
+anfs_tool_paths partitia
+: "${PARTITIA_APPS_HOME:=}"
+: "${PARTITIA_BIND:=0.0.0.0}"
+: "${PARTITIA_PORT:=3000}"
+RAILS_TEMPLATES_HOME="$XDG_CONFIG_HOME/rails"
+
+EX_UNAVAIL=69
+
+CLI_TOOL=partitia
+
+cli_cmd new "Create a Rails app in PARTITIA_APPS_HOME with the templates. A recipe,
+<name>.yml beside it, answers them; a <name>.sh there runs instead of rails new.
+Other options go on to rails new" \
+  --opt "-f --force: Replace an app that is already there" \
+  --passthrough --arg "name"
+cli_cmd server "Run the app (or an engine's dummy) on PARTITIA_BIND, through bin/dev when
+there is one; without a port, the first free one from PARTITIA_PORT" \
+  --alias s --arg "[port]"
+cli_cmd log "Follow the app's log: development, test or production (a prefix will do)" \
+  --arg "[env]"
+cli_group engine "Rails engines"
+cli_cmd "engine new" "Create a mountable engine with an RSpec dummy (spec/dummy) in the
+current dir, with the templates. Other options go on to rails plugin new" \
+  --opt "--full: Full but not mountable (no isolate_namespace)" \
+  --opt "--plain: Neither full nor mountable, no dummy" \
+  --passthrough --arg "name"
+cli_group template "The Rails templates in ~/.config/rails"
+cli_cmd "template list" "Templates: NAME PATH" --alias ls
+cli_cmd "template apply" "Apply a template to the app (or an engine's dummy)" \
+  --passthrough --arg "template"
+cli_cmd path "Print an app's dir; without one, the other end of an engine and its dummy
+(the dummy from anywhere in the engine, the engine from anywhere in the dummy)" \
+  --arg "[app]"
+cli_cmd cd "Change to what path prints (requires ~/.config/sh/partitia.sh)" --arg "[app]"
+! declare -F anfs_config_declare >/dev/null || anfs_config_declare
+cli_standard
+
+cli_help_epilogue() {
+  cat <<'EOF'
+`pt` is partitia. Through the shell function (~/.config/sh/partitia.sh), `new` and
+`engine new` leave you in what they made.
+
+Settings (~/.config/partitia/partitia.env documents them; this machine's in
+partitia.local.env; the environment wins):
+  PARTITIA_APPS_HOME  Where apps are made and their recipes are (empty: the current dir)
+  PARTITIA_BIND       The address the server binds (default 0.0.0.0)
+  PARTITIA_PORT       The first port the server tries (default 3000)
+EOF
+}
+
+die()  { anfs_die "$@"; }
+warn() { anfs_warn "$@"; }
+
+_need_rails() {
+  command -v rails >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "rails is not installed (ppm install rails)"
+}
+
+_apps_home() {
+  local home="${PARTITIA_APPS_HOME:-$PWD}"
+  [[ -d "$home" ]] || die "PARTITIA_APPS_HOME is not a directory: $(anfs_display "$home")"
+  (cd -P "$home" && pwd -P)
+}
+
+# The Rails app nearest $PWD, walking up: a dir with config/application.rb, or an engine root's
+# spec/dummy (test/dummy). Prints its absolute path; fails when there is none.
+_app_dir() {
+  local dir="$PWD"
+  while :; do
+    if [[ -f "$dir/config/application.rb" ]]; then
+      echo "$dir"
+      return 0
+    fi
+    local dummy
+    for dummy in spec/dummy test/dummy; do
+      if [[ -f "$dir/$dummy/config/application.rb" ]]; then
+        echo "$dir/$dummy"
+        return 0
+      fi
+    done
+    [[ "$dir" != / ]] || return 1
+    dir="$(dirname "$dir")"
+  done
+}
+
+_in_app() {
+  _app_dir || die "not in a Rails app or engine (nothing with config/application.rb or spec/dummy)"
+}
+
+# Tell the shell function where to go: it passes PARTITIA_CD_FILE and cds to what is written there
+_cd_to() {
+  [[ -z "${PARTITIA_CD_FILE:-}" ]] || echo "$1" > "$PARTITIA_CD_FILE"
+}
+
+_rails_in() {
+  if [[ -x bin/rails ]]; then bin/rails "$@"; else rails "$@"; fi
+}
+
+# Nothing listening on the port, on any address (no lsof: Debian lacks it)
+_port_free() {
+  ! (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
+cmd_new() {
+  local name="$1" home dir
+  shift
+  [[ "$name" =~ ^[a-zA-Z][a-zA-Z0-9_-]*$ ]] || anfs_fail "$CLI_EX_USAGE" "not an app name: $name"
+  _need_rails
+  home="$(_apps_home)"
+  dir="$home/$name"
+
+  if [[ -e "$dir" ]]; then
+    ${CLI_OPT[force]:-false} || die "$(anfs_display "$dir") is already there; -f replaces it"
+    rm -rf "$dir"
+    anfs_info "Removed $(anfs_display "$dir")"
+  fi
+
+  [[ ! -f "$home/$name.yml" ]] || anfs_info "Recipe: $(anfs_display "$home/$name.yml")"
+  if [[ -f "$home/$name.sh" ]]; then
+    anfs_info "Running $(anfs_display "$home/$name.sh")"
+    (cd "$home" && PARTITIA_APP="$name" bash "./$name.sh" "$@")
+  else
+    (cd "$home" && rails new "$name" "$@")
+  fi
+
+  [[ -d "$dir" ]] || die "no app at $(anfs_display "$dir") afterwards"
+  _cd_to "$dir"
+}
+
+cmd_server() {
+  local port="${1:-}" app
+  app="$(_in_app)"
+
+  if [[ -z "$port" ]]; then
+    port="$PARTITIA_PORT"
+    while ! _port_free "$port"; do
+      anfs_info "Port $port is busy"
+      port=$((port + 1))
+    done
+  fi
+  [[ "$port" =~ ^[0-9]+$ ]] || anfs_fail "$CLI_EX_USAGE" "not a port: $port"
+
+  cd "$app"
+  anfs_info "$(anfs_display "$app") on http://$PARTITIA_BIND:$port"
+  if [[ -x bin/dev ]]; then
+    # rails server reads BINDING, so it holds through foreman and Procfile.dev
+    BINDING="$PARTITIA_BIND" PORT="$port" exec bin/dev
+  fi
+  _need_rails
+  if [[ -x bin/rails ]]; then
+    exec bin/rails server -b "$PARTITIA_BIND" -p "$port"
+  fi
+  exec rails server -b "$PARTITIA_BIND" -p "$port"
+}
+
+cmd_log() {
+  local env app file
+  case "${1:-development}" in
+    d*) env=development ;;
+    t*) env=test ;;
+    p*) env=production ;;
+    *) anfs_fail "$CLI_EX_USAGE" "not an environment: $1 (development, test or production)" ;;
+  esac
+  app="$(_in_app)"
+  file="$app/log/$env.log"
+  mkdir -p "$app/log"
+  [[ -f "$file" ]] || touch "$file"
+  exec tail -F "$file"
+}
+
+cmd_engine_new() {
+  local name="$1"
+  shift
+  _need_rails
+  [[ -f "$RAILS_TEMPLATES_HOME/railsrc" ]] || anfs_fail "$EX_UNAVAIL" "no $(anfs_display "$RAILS_TEMPLATES_HOME/railsrc") (ppm install rails)"
+  [[ ! -e "$name" ]] || die "$name is already there"
+
+  local -a args=(-T --rc "$RAILS_TEMPLATES_HOME/railsrc")
+  if ${CLI_OPT[plain]:-false}; then
+    ${CLI_OPT[full]:-false} && anfs_fail "$CLI_EX_USAGE" "--full and --plain: pick one"
+  elif ${CLI_OPT[full]:-false}; then
+    args+=(--full --dummy-path=spec/dummy)
+  else
+    args+=(--full --dummy-path=spec/dummy --mountable)
+  fi
+
+  rails plugin new "${args[@]}" "$@" "$name"
+  [[ -d "$name" ]] || die "no engine at $name afterwards"
+  _cd_to "$(cd -P "$name" && pwd -P)"
+}
+
+# A template by name: templates/<name>.rb, else <name>.rb beside them (main)
+_template_path() {
+  local f
+  for f in "$RAILS_TEMPLATES_HOME/templates/$1.rb" "$RAILS_TEMPLATES_HOME/$1.rb"; do
+    [[ -f "$f" ]] && { echo "$f"; return 0; }
+  done
+  return 1
+}
+
+cmd_template_list() {
+  local f name rows=""
+  for f in "$RAILS_TEMPLATES_HOME"/templates/*.rb; do
+    [[ -f "$f" ]] || continue
+    name="$(basename "$f" .rb)"
+    # A leading _ is a partial another template applies
+    [[ "$name" != _* ]] || continue
+    rows+="$(anfs_row "$name" "$f")"$'\n'
+  done
+  printf '%s' "$rows" | anfs_table "TEMPLATE PATH" "template path"
+  [[ -n "$rows" ]] || anfs_json_on || warn "no templates in $(anfs_display "$RAILS_TEMPLATES_HOME/templates")"
+}
+
+cmd_template_apply() {
+  local name="$1" file app
+  shift
+  file="$(_template_path "$name")" || die "no template $name (partitia template list)"
+  app="$(_in_app)"
+  _need_rails
+  cd "$app"
+  _rails_in app:template LOCATION="$file" "$@"
+}
+
+cmd_path() {
+  if [[ $# -gt 0 ]]; then
+    local dir
+    dir="$(_apps_home)/$1"
+    [[ -f "$dir/config/application.rb" ]] || die "no app $1 in $(anfs_display "$(_apps_home)")"
+    echo "$dir"
+    return 0
+  fi
+
+  # In a dummy: its engine. Else in an engine: its dummy.
+  local dir="$PWD" dummy
+  while :; do
+    for dummy in spec/dummy test/dummy; do
+      if [[ "$dir" == */$dummy && -f "$dir/config/application.rb" ]]; then
+        echo "${dir%/"$dummy"}"
+        return 0
+      fi
+    done
+    for dummy in spec/dummy test/dummy; do
+      if [[ -f "$dir/$dummy/config/application.rb" ]]; then
+        echo "$dir/$dummy"
+        return 0
+      fi
+    done
+    [[ "$dir" != / ]] || break
+    dir="$(dirname "$dir")"
+  done
+  die "not in an engine (no spec/dummy or test/dummy here or above)"
+}
+
+cmd_cd() {
+  die "cd requires the partitia shell function (source ~/.config/sh/partitia.sh)"
+}
+
+# What cli.sh asks for on a tab press (complete_<kind>): one candidate per line, quickly
+complete_app() {
+  local d home="${PARTITIA_APPS_HOME:-$PWD}"
+  for d in "$home"/*/config/application.rb; do
+    [[ -f "$d" ]] && { d="${d%/config/application.rb}"; echo "${d##*/}"; }
+  done
+  return 0
+}
+
+complete_template() {
+  local f
+  for f in "$RAILS_TEMPLATES_HOME"/templates/[^_]*.rb; do
+    [[ -f "$f" ]] && { f="${f##*/}"; echo "${f%.rb}"; }
+  done
+  return 0
+}
+
+complete_env() {
+  printf '%s\n' development test production
+}
+
+cli_dispatch "$@"

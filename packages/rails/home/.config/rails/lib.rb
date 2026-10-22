@@ -29,7 +29,7 @@ end
 
 def template_config_files
   @config_files ||= (
-    template_config_paths.map{ |path| path.join('template.yml') }.
+    template_config_paths.map{ |path| path.join('partitia.yml') }.
     append(init_path.join("#{app_name}.yml")).
     select(&:exist?)
   )

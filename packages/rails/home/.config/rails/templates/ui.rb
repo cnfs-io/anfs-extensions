@@ -25,7 +25,7 @@ if tpl.selected_gems.include?("tailwindcss-rails")
 end
 
 
-# TODO; Need a discriminator for app vs plugin in template.yml
+# TODO; Need a discriminator for app vs plugin in partitia.yml
 # gems_array = %w(phlex-rails ruby_ui lookbook)
 
 

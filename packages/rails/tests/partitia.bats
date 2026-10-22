@@ -1,0 +1,227 @@
+#!/usr/bin/env bats
+# partitia — offline: a temp HOME, and `rails`, `tail` and an app's bin/dev are stubs that
+# record how they were run.
+#
+#   bats packages/rails/tests/partitia.bats
+
+unset ANFS_WORK ANFS_WORK_SAID  # a person's ANFS_WORK never reaches a test (lib/anfs/work.sh)
+
+setup() {
+  PT="$BATS_TEST_DIRNAME/../home/.local/bin/partitia"
+  SH="$BATS_TEST_DIRNAME/../home/.config/sh/partitia.sh"
+  local lib="${ANFS_TEST_LIB:-$HOME/.local/lib/anfs}"
+  [[ -f "$lib/bash.sh" && -f "$lib/table.sh" ]] || skip "anfs's libraries are not installed at $lib"
+  mkdir -p "$BATS_TEST_TMPDIR/home/.local/lib" "$BATS_TEST_TMPDIR/bin"
+  ln -s "$(cd "$lib" && pwd -P)" "$BATS_TEST_TMPDIR/home/.local/lib/anfs"
+  # Canonical, so the paths partitia resolves compare equal (/var is a symlink on macOS)
+  HOME=$(cd "$BATS_TEST_TMPDIR/home" && pwd -P)
+  XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
+  XDG_STATE_HOME="$HOME/.local/state" XDG_CACHE_HOME="$HOME/.cache"
+  unset PARTITIA_APPS_HOME PARTITIA_BIND PARTITIA_PORT PARTITIA_CD_FILE ANFS_DEBUG ANFS_JSON
+  unset PARTITIA_CONFIG_HOME PARTITIA_DATA_HOME PARTITIA_STATE_HOME PARTITIA_CACHE_HOME
+  export HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
+  export ANFS_LOG=off ANFS_TABLE=tsv
+  CALLS="$BATS_TEST_TMPDIR/calls"
+  export CALLS
+  stub rails <<'EOF'
+echo "rails $*" >> "$CALLS"
+# rails new NAME / rails plugin new ... NAME: make what it would
+if [[ "$1" == new ]]; then mkdir -p "$2/config" && touch "$2/config/application.rb"; fi
+if [[ "$1" == plugin ]]; then mkdir -p "${@: -1}"; fi
+EOF
+  stub tail <<'EOF'
+echo "tail $*" >> "$CALLS"
+EOF
+  export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+  TEMPLATES="$XDG_CONFIG_HOME/rails"
+  mkdir -p "$TEMPLATES/templates" "$HOME/apps"
+  touch "$TEMPLATES/railsrc" "$TEMPLATES/main.rb" "$TEMPLATES/templates/"{dev,ui,_partial}.rb
+  cd "$HOME"
+}
+
+stub() {
+  { echo '#!/usr/bin/env bash'; cat; } > "$BATS_TEST_TMPDIR/bin/$1"
+  chmod +x "$BATS_TEST_TMPDIR/bin/$1"
+}
+
+# An engine at $HOME/eng with a spec/dummy app
+engine() {
+  mkdir -p "$HOME/eng/lib/eng" "$HOME/eng/spec/dummy/config" "$HOME/eng/spec/dummy/app/models"
+  touch "$HOME/eng/spec/dummy/config/application.rb"
+}
+
+@test "help lists the commands, and an unknown one is a usage error" {
+  run "$PT" help
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"template <list|apply>"* ]]
+  [[ "$output" == *"engine <new>"* ]]
+  run "$PT" bogus
+  [ "$status" -eq 64 ]
+}
+
+@test "template list leaves out partials; --json gives objects" {
+  run "$PT" template ls
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "dev"$'\t'"~/.config/rails/templates/dev.rb" ]
+  [ "${lines[1]}" = "ui"$'\t'"~/.config/rails/templates/ui.rb" ]
+  [ "${#lines[@]}" -eq 2 ]
+  run env -u ANFS_TABLE "$PT" template list --json
+  [[ "$output" == '[{"template":"dev",'* ]]
+}
+
+@test "new runs rails new in PARTITIA_APPS_HOME with the options passed on" {
+  export PARTITIA_APPS_HOME="$HOME/apps"
+  run "$PT" new demo --css=tailwind
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "rails new demo --css=tailwind" ]
+  [ -f "$HOME/apps/demo/config/application.rb" ]
+}
+
+@test "new names the recipe beside the app" {
+  echo "config: {}" > "$HOME/apps/single.yml"
+  PARTITIA_APPS_HOME="$HOME/apps" run "$PT" new single
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Recipe: ~/apps/single.yml"* ]]
+}
+
+@test "new refuses an app that is there, and -f replaces it" {
+  mkdir -p "$HOME/demo"
+  touch "$HOME/demo/keep"
+  run "$PT" new demo
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"-f replaces it"* ]]
+  [ -f "$HOME/demo/keep" ]
+  run "$PT" new demo -f
+  [ "$status" -eq 0 ]
+  [ ! -f "$HOME/demo/keep" ]
+}
+
+@test "new runs <name>.sh instead of rails new, with PARTITIA_APP set" {
+  cat > "$HOME/apps/dust.sh" <<'EOF'
+echo "script $PARTITIA_APP $*" >> "$CALLS"
+mkdir -p "$PARTITIA_APP"
+EOF
+  PARTITIA_APPS_HOME="$HOME/apps" run "$PT" new dust --flag
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "script dust --flag" ]
+}
+
+@test "new refuses a name that is not one, and fails when nothing was made" {
+  run "$PT" new ../escape
+  [ "$status" -eq 64 ]
+  stub rails <<'EOF'
+exit 0
+EOF
+  run "$PT" new ghost
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no app at ~/ghost afterwards"* ]]
+}
+
+@test "engine new is mountable with a spec/dummy; --full and --plain narrow it" {
+  run "$PT" engine new one
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "rails plugin new -T --rc $XDG_CONFIG_HOME/rails/railsrc --full --dummy-path=spec/dummy --mountable one" ]
+  : > "$CALLS"
+  run "$PT" engine new two --full
+  [ "$(cat "$CALLS")" = "rails plugin new -T --rc $XDG_CONFIG_HOME/rails/railsrc --full --dummy-path=spec/dummy two" ]
+  : > "$CALLS"
+  run "$PT" engine new three --plain --skip-git
+  [ "$(cat "$CALLS")" = "rails plugin new -T --rc $XDG_CONFIG_HOME/rails/railsrc --skip-git three" ]
+  run "$PT" engine new four --plain --full
+  [ "$status" -eq 64 ]
+}
+
+@test "the shell function cds into what new and engine new made, and not on failure" {
+  PARTITIA_APPS_HOME="$HOME/apps" run bash -c "PATH='$(dirname "$PT"):$PATH'; source '$SH'; partitia new demo >/dev/null && pwd"
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "$HOME/apps/demo" ]
+  run bash -c "PATH='$(dirname "$PT"):$PATH'; source '$SH'; partitia engine new eng >/dev/null && pwd"
+  [ "${lines[-1]}" = "$HOME/eng" ]
+  run bash -c "PATH='$(dirname "$PT"):$PATH'; source '$SH'; partitia new eng >/dev/null; pwd"
+  [ "${lines[-1]}" = "$HOME" ]
+}
+
+@test "path toggles between an engine and its dummy, from anywhere in either" {
+  engine
+  cd "$HOME/eng/lib/eng"
+  run "$PT" path
+  [ "$output" = "$HOME/eng/spec/dummy" ]
+  cd "$HOME/eng/spec/dummy/app/models"
+  run "$PT" path
+  [ "$output" = "$HOME/eng" ]
+  cd "$HOME"
+  run "$PT" path
+  [ "$status" -eq 1 ]
+}
+
+@test "path <app> is an app in PARTITIA_APPS_HOME, and completes from there" {
+  mkdir -p "$HOME/apps/demo/config" "$HOME/apps/notes"
+  touch "$HOME/apps/demo/config/application.rb"
+  export PARTITIA_APPS_HOME="$HOME/apps"
+  run "$PT" path demo
+  [ "$output" = "$HOME/apps/demo" ]
+  run "$PT" path notes
+  [ "$status" -eq 1 ]
+  run "$PT" __complete path ""
+  [[ "$output" == *demo* ]]
+  [[ "$output" != *notes* ]]
+}
+
+@test "server runs bin/dev with BINDING and PORT, from an engine's dummy" {
+  engine
+  mkdir -p "$HOME/eng/spec/dummy/bin"
+  cat > "$HOME/eng/spec/dummy/bin/dev" <<'EOF'
+#!/usr/bin/env bash
+echo "bin/dev $PWD $BINDING $PORT" >> "$CALLS"
+EOF
+  chmod +x "$HOME/eng/spec/dummy/bin/dev"
+  cd "$HOME/eng"
+  run "$PT" server 4123
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "bin/dev $HOME/eng/spec/dummy 0.0.0.0 4123" ]
+  : > "$CALLS"
+  PARTITIA_BIND=127.0.0.1 run "$PT" s 4124
+  [ "$(cat "$CALLS")" = "bin/dev $HOME/eng/spec/dummy 127.0.0.1 4124" ]
+}
+
+@test "server without bin/dev runs rails server; outside an app it fails" {
+  mkdir -p "$HOME/app/config"
+  touch "$HOME/app/config/application.rb"
+  cd "$HOME/app"
+  run "$PT" server 4125
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "rails server -b 0.0.0.0 -p 4125" ]
+  cd "$HOME"
+  run "$PT" server 4125
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not in a Rails app or engine"* ]]
+  cd "$HOME/app"
+  run "$PT" server port
+  [ "$status" -eq 64 ]
+}
+
+@test "log follows the environment's log, by prefix" {
+  engine
+  cd "$HOME/eng"
+  run "$PT" log
+  [ "$(cat "$CALLS")" = "tail -F $HOME/eng/spec/dummy/log/development.log" ]
+  [ -f "$HOME/eng/spec/dummy/log/development.log" ]
+  : > "$CALLS"
+  run "$PT" log t
+  [ "$(cat "$CALLS")" = "tail -F $HOME/eng/spec/dummy/log/test.log" ]
+  run "$PT" log staging
+  [ "$status" -eq 64 ]
+}
+
+@test "template apply runs app:template in the app with the template's path" {
+  engine
+  cd "$HOME/eng"
+  run "$PT" template apply dev
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "rails app:template LOCATION=$XDG_CONFIG_HOME/rails/templates/dev.rb" ]
+  : > "$CALLS"
+  run "$PT" template apply main
+  [ "$(cat "$CALLS")" = "rails app:template LOCATION=$XDG_CONFIG_HOME/rails/main.rb" ]
+  run "$PT" template apply nope
+  [ "$status" -eq 1 ]
+}
