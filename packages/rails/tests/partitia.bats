@@ -85,15 +85,33 @@ engine() {
 }
 
 @test "new refuses an app that is there, and -f replaces it" {
-  mkdir -p "$HOME/demo"
-  touch "$HOME/demo/keep"
+  export PARTITIA_APPS_HOME="$HOME/apps"
+  mkdir -p "$HOME/apps/demo"
+  touch "$HOME/apps/demo/keep"
   run "$PT" new demo
   [ "$status" -eq 1 ]
   [[ "$output" == *"-f replaces it"* ]]
-  [ -f "$HOME/demo/keep" ]
+  [ -f "$HOME/apps/demo/keep" ]
   run "$PT" new demo -f
   [ "$status" -eq 0 ]
-  [ ! -f "$HOME/demo/keep" ]
+  [ ! -f "$HOME/apps/demo/keep" ]
+}
+
+@test "apps live in ~/.local/share/partitia/apps unless set, never the current dir" {
+  mkdir -p "$HOME/pkg"
+  touch "$HOME/pkg/package.yml" "$HOME/pkg/install.sh"
+  cd "$HOME/pkg"
+  run "$PT" ls
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"no apps or recipes in ~/.local/share/partitia/apps"* ]]
+  run "$PT" new demo
+  [ "$status" -eq 0 ]
+  [ -f "$XDG_DATA_HOME/partitia/apps/demo/config/application.rb" ]
+  [ ! -e "$HOME/pkg/demo" ]
+  PARTITIA_APPS_HOME="$HOME/typo" run "$PT" ls
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"PARTITIA_APPS_HOME is not a directory: ~/typo"* ]]
+  [ ! -e "$HOME/typo" ]
 }
 
 @test "new runs <name>.sh instead of rails new, with PARTITIA_APP set" {
@@ -114,7 +132,7 @@ exit 0
 EOF
   run "$PT" new ghost
   [ "$status" -eq 1 ]
-  [[ "$output" == *"no app at ~/ghost afterwards"* ]]
+  [[ "$output" == *"no app at ~/.local/share/partitia/apps/ghost afterwards"* ]]
 }
 
 @test "engine new is mountable with a spec/dummy; --full and --plain narrow it" {
@@ -137,7 +155,7 @@ EOF
   [ "${lines[-1]}" = "$HOME/apps/demo" ]
   run bash -c "PATH='$(dirname "$PT"):$PATH'; source '$SH'; partitia engine new eng >/dev/null && pwd"
   [ "${lines[-1]}" = "$HOME/eng" ]
-  run bash -c "PATH='$(dirname "$PT"):$PATH'; source '$SH'; partitia new eng >/dev/null; pwd"
+  PARTITIA_APPS_HOME="$HOME/apps" run bash -c "PATH='$(dirname "$PT"):$PATH'; source '$SH'; partitia new demo >/dev/null 2>&1; pwd"
   [ "${lines[-1]}" = "$HOME" ]
 }
 

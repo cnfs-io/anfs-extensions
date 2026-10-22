@@ -33,7 +33,7 @@ source "$ANFS_LIB_DIR/table.sh"
 if [[ -f "$ANFS_LIB_DIR/config.sh" ]]; then source "$ANFS_LIB_DIR/config.sh"; fi
 
 anfs_tool_paths partitia
-: "${PARTITIA_APPS_HOME:=}"
+: "${PARTITIA_APPS_HOME:=$PARTITIA_DATA_HOME/apps}"
 : "${PARTITIA_BIND:=0.0.0.0}"
 : "${PARTITIA_PORT:=3000}"
 RAILS_TEMPLATES_HOME="$XDG_CONFIG_HOME/rails"
@@ -78,7 +78,8 @@ cli_help_epilogue() {
 
 Settings (~/.config/partitia/partitia.env documents them; this machine's in
 partitia.local.env; the environment wins):
-  PARTITIA_APPS_HOME  Where apps are made and their recipes are (empty: the current dir)
+  PARTITIA_APPS_HOME  Where apps are made and their recipes are
+                      (default ~/.local/share/partitia/apps)
   PARTITIA_BIND       The address the server binds (default 0.0.0.0)
   PARTITIA_PORT       The first port the server tries (default 3000)
 EOF
@@ -91,9 +92,13 @@ _need_rails() {
   command -v rails >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "rails is not installed (ppm install rails)"
 }
 
+# The default is made when first needed; a dir someone set has to be there (a typo is not made)
 _apps_home() {
-  local home="${PARTITIA_APPS_HOME:-$PWD}"
-  [[ -d "$home" ]] || die "PARTITIA_APPS_HOME is not a directory: $(anfs_display "$home")"
+  local home="$PARTITIA_APPS_HOME"
+  if [[ ! -d "$home" ]]; then
+    [[ "$home" == "$PARTITIA_DATA_HOME/apps" ]] || die "PARTITIA_APPS_HOME is not a directory: $(anfs_display "$home")"
+    mkdir -p "$home"
+  fi
   (cd -P "$home" && pwd -P)
 }
 
@@ -324,7 +329,7 @@ cmd_cd() {
 
 # What cli.sh asks for on a tab press (complete_<kind>): one candidate per line, quickly
 complete_app() {
-  local d home="${PARTITIA_APPS_HOME:-$PWD}"
+  local d home="$PARTITIA_APPS_HOME"
   for d in "$home"/*/config/application.rb; do
     [[ -f "$d" ]] && { d="${d%/config/application.rb}"; echo "${d##*/}"; }
   done
