@@ -60,6 +60,9 @@ current dir, with the templates. Other options go on to rails plugin new" \
   --opt "--full: Full but not mountable (no isolate_namespace)" \
   --opt "--plain: Neither full nor mountable, no dummy" \
   --passthrough --arg "name"
+cli_cmd "engine check" "Check the repo's gems against the engine contract (ARCHITECTURE.md):
+GEM STATUS CHECK DETAIL, what failed or warns (--all: every check). Exit 1 if any fail" \
+  --opt "-a --all: Also list the checks that pass" --arg "[gem...]"
 cli_group template "The Rails templates in ~/.config/rails"
 cli_cmd "template list" "Templates: NAME PATH" --alias ls
 cli_cmd "template apply" "Apply a template to the app (or an engine's dummy)" \
@@ -263,6 +266,115 @@ cmd_engine_new() {
   rails plugin new "${args[@]}" "$@" "$name"
   [[ -d "$name" ]] || die "no engine at $name afterwards"
   _cd_to "$(cd -P "$name" && pwd -P)"
+}
+
+# The engine contract's static checks (ARCHITECTURE.md), one gem dir at a time. Each check adds
+# a row: ok, fail, or warn (a known gap with a later destination); the section is in CHECK.
+_check() {
+  CHECK_ROWS+="$(anfs_row "$CHECK_GEM" "$1" "$2" "${3:-}")"$'\n'
+  [[ "$1" != fail ]] || CHECK_FAILED=1
+}
+
+_check_gem() {
+  local dir="$1" name="${1##*/}" spec lock engine f platform
+  CHECK_GEM="$name"
+  spec="$dir/partitia-$name.gemspec"
+
+  if [[ -f "$spec" ]] && grep -qE "spec\.name[[:space:]]*=[[:space:]]*\"partitia-$name\"" "$spec"; then
+    _check ok "§1 gem name" "partitia-$name"
+  else
+    _check fail "§1 gem name" "no partitia-$name.gemspec naming partitia-$name"
+    return 0
+  fi
+  if grep -q 'required_ruby_version' "$spec"; then
+    _check ok "§10 required_ruby_version"
+  else
+    _check fail "§10 required_ruby_version" "missing (RuboCop parses the gem as Ruby 2.7)"
+  fi
+
+  lock="$dir/Gemfile.lock"
+  for platform in arm64-darwin x86_64-linux-gnu aarch64-linux-gnu; do
+    if [[ -f "$lock" ]] && awk '/^PLATFORMS/{f=1;next} f&&/^$/{exit} f' "$lock" | grep -qx "  $platform"; then
+      _check ok "§10 lockfile platform" "$platform"
+    else
+      _check fail "§10 lockfile platform" "$platform missing: bundle lock --add-platform $platform"
+    fi
+  done
+
+  if [[ -n "$CHECK_MATRIX" ]] && [[ " $CHECK_MATRIX " == *" $name "* ]]; then
+    _check ok "§10 CI matrix"
+  else
+    _check fail "§10 CI matrix" "not in .github/workflows/ci.yml's gem matrix"
+  fi
+
+  # A dummy with a database (cognito's has none, by design)
+  if [[ -f "$dir/spec/dummy/config/database.yml" ]]; then
+    if grep -qs 'maintain_test_schema!' "$dir/spec/rails_helper.rb"; then
+      _check ok "§10 test schema"
+    else
+      _check fail "§10 test schema" "spec/rails_helper.rb lacks ActiveRecord::Migration.maintain_test_schema!"
+    fi
+  fi
+
+  if grep -rqs 'force: true' "$dir/lib/generators"; then
+    _check fail "§5 no overwrite" "a generator writes with force: true: $(grep -rl 'force: true' "$dir/lib/generators" | sed "s|$dir/||" | head -n 1)"
+  else
+    _check ok "§5 no overwrite"
+  fi
+
+  engine="$dir/lib/partitia/$name/engine.rb"
+  if [[ -f "$engine" ]] && grep -qE '<[[:space:]]*(::)?Rails::Engine' "$engine"; then
+    if grep -q 'Partitia::Support.plugins << self' "$engine"; then
+      _check ok "§3 registers"
+    else
+      _check fail "§3 registers" "engine.rb lacks Partitia::Support.plugins << self"
+    fi
+    if [[ -f "$dir/lib/generators/partitia/$name/install/install_generator.rb" ]]; then
+      _check ok "§5 install generator" "partitia:$name:install"
+    else
+      _check fail "§5 install generator" "no lib/generators/partitia/$name/install/install_generator.rb"
+    fi
+    f="$(find "$dir/app/views" -name '*.erb' ! -path '*/layouts/*' 2>/dev/null | head -n 1 || true)"
+    if [[ -n "$f" ]]; then
+      _check warn "§8 views" "ERB views (${f#"$dir/"}…): Phlex once D5's template exists"
+    else
+      _check ok "§8 views"
+    fi
+  fi
+}
+
+cmd_engine_check() {
+  local root wf dir gem rows
+  root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not in a git repo"
+  wf="$root/.github/workflows/ci.yml"
+  CHECK_MATRIX=""
+  [[ ! -f "$wf" ]] || CHECK_MATRIX="$(sed -nE 's/^[[:space:]]*gem:[[:space:]]*\[(.*)\].*/\1/p' "$wf" | head -n 1 | tr ',' ' ')"
+  CHECK_ROWS="" CHECK_FAILED=0
+
+  local -a dirs=()
+  if [[ $# -gt 0 ]]; then
+    for gem in "$@"; do
+      [[ -d "$root/$gem" ]] || anfs_fail "$CLI_EX_USAGE" "no gem dir $gem in $(anfs_display "$root")"
+      dirs+=("$root/$gem")
+    done
+  else
+    for dir in "$root"/*/; do
+      dir="${dir%/}"
+      compgen -G "$dir/*.gemspec" >/dev/null && dirs+=("$dir")
+    done
+  fi
+  [[ ${#dirs[@]} -gt 0 ]] || die "no gems in $(anfs_display "$root")"
+
+  for dir in "${dirs[@]}"; do _check_gem "$dir"; done
+
+  rows="$CHECK_ROWS"
+  ${CLI_OPT[all]:-false} || rows="$(printf '%s' "$CHECK_ROWS" | grep -v "$ANFS_US"'ok'"$ANFS_US" || true)"
+  [[ -z "$rows" || "$rows" == *$'\n' ]] || rows+=$'\n'
+  printf '%s' "$rows" | anfs_table "GEM STATUS CHECK DETAIL" "gem status check detail"
+  if [[ -z "$rows" ]] && ! anfs_json_on; then
+    anfs_info "Every check passes (${#dirs[@]} gems)"
+  fi
+  [[ $CHECK_FAILED -eq 0 ]] || exit 1
 }
 
 # A template by name: templates/<name>.rb, else <name>.rb beside them (main)

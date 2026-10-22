@@ -55,7 +55,7 @@ engine() {
   run "$PT" help
   [ "$status" -eq 0 ]
   [[ "$output" == *"template <list|apply>"* ]]
-  [[ "$output" == *"engine <new>"* ]]
+  [[ "$output" == *"engine <new|check>"* ]]
   run "$PT" bogus
   [ "$status" -eq 64 ]
 }
@@ -324,6 +324,66 @@ EOF
   cd "$HOME"
   run "$PT" ci
   [[ "$output" == *"not in a git repo"* ]]
+}
+
+# A repo with two engines: good meets every check; bad breaks several
+check_repo() {
+  local g
+  mkdir -p "$HOME/eng/.github/workflows"
+  printf 'jobs:\n  test:\n    strategy:\n      matrix:\n        gem: [ good ]\n' > "$HOME/eng/.github/workflows/ci.yml"
+  for g in good bad; do
+    mkdir -p "$HOME/eng/$g/lib/partitia/$g" "$HOME/eng/$g/spec/dummy/config" "$HOME/eng/$g/app/views/things"
+    touch "$HOME/eng/$g/spec/dummy/config/database.yml"
+  done
+  cat > "$HOME/eng/good/partitia-good.gemspec" <<'EOF'
+  spec.name = "partitia-good"
+  spec.required_ruby_version = ">= 3.2"
+EOF
+  printf 'PLATFORMS\n  aarch64-linux-gnu\n  arm64-darwin\n  x86_64-linux-gnu\n\n' > "$HOME/eng/good/Gemfile.lock"
+  echo "ActiveRecord::Migration.maintain_test_schema!" > "$HOME/eng/good/spec/rails_helper.rb"
+  printf 'class Engine < ::Rails::Engine\n  Partitia::Support.plugins << self\nend\n' > "$HOME/eng/good/lib/partitia/good/engine.rb"
+  mkdir -p "$HOME/eng/good/lib/generators/partitia/good/install"
+  touch "$HOME/eng/good/lib/generators/partitia/good/install/install_generator.rb"
+  touch "$HOME/eng/good/app/views/things/index.rb"
+
+  echo '  spec.name = "partitia-bad"' > "$HOME/eng/bad/partitia-bad.gemspec"
+  printf 'PLATFORMS\n  arm64-darwin\n\n' > "$HOME/eng/bad/Gemfile.lock"
+  printf 'class Engine < Rails::Engine\nend\n' > "$HOME/eng/bad/lib/partitia/bad/engine.rb"
+  mkdir -p "$HOME/eng/bad/lib/generators/partitia/bad/views"
+  echo 'template "x", "y", force: true' > "$HOME/eng/bad/lib/generators/partitia/bad/views/views_generator.rb"
+  touch "$HOME/eng/bad/app/views/things/index.html.erb"
+  git -C "$HOME/eng" init -q
+}
+
+@test "engine check passes a gem that meets the contract" {
+  check_repo
+  cd "$HOME/eng/good/lib"
+  run "$PT" engine check good
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Every check passes (1 gems)"* ]]
+  run "$PT" engine check good --all
+  [[ "$output" == *"good"$'\t'"ok"$'\t'"§3 registers"* ]]
+}
+
+@test "engine check lists what fails and warns, and exits 1" {
+  check_repo
+  cd "$HOME/eng"
+  run "$PT" engine check bad
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"bad"$'\t'"fail"$'\t'"§10 required_ruby_version"* ]]
+  [[ "$output" == *"§10 lockfile platform"$'\t'"x86_64-linux-gnu missing"* ]]
+  [[ "$output" == *"bad"$'\t'"fail"$'\t'"§10 CI matrix"* ]]
+  [[ "$output" == *"bad"$'\t'"fail"$'\t'"§10 test schema"* ]]
+  [[ "$output" == *"§5 no overwrite"$'\t'"a generator writes with force: true: lib/generators/partitia/bad/views/views_generator.rb"* ]]
+  [[ "$output" == *"bad"$'\t'"fail"$'\t'"§3 registers"* ]]
+  [[ "$output" == *"bad"$'\t'"fail"$'\t'"§5 install generator"* ]]
+  [[ "$output" == *"bad"$'\t'"warn"$'\t'"§8 views"* ]]
+  [[ "$output" != *$'\t'"ok"$'\t'* ]]
+  run "$PT" engine check
+  [ "$status" -eq 1 ]
+  [[ "$output" != *"good"* ]]
+  run "$PT" engine check nope
+  [ "$status" -eq 64 ]
 }
 
 @test "template apply runs app:template in the app with the template's path" {
