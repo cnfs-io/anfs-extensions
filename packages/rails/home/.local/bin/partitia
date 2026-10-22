@@ -47,6 +47,8 @@ cli_cmd new "Create a Rails app in PARTITIA_APPS_HOME with the templates. A reci
 Other options go on to rails new" \
   --opt "-f --force: Replace an app that is already there" \
   --passthrough --arg "name"
+cli_cmd list "Apps in PARTITIA_APPS_HOME, and recipes not made yet: APP STATUS RECIPE PATH" \
+  --alias ls
 cli_cmd server "Run the app (or an engine's dummy) on PARTITIA_BIND, through bin/dev when
 there is one; without a port, the first free one from PARTITIA_PORT" \
   --alias s --arg "[port]"
@@ -158,6 +160,38 @@ cmd_new() {
 
   [[ -d "$dir" ]] || die "no app at $(anfs_display "$dir") afterwards"
   _cd_to "$dir"
+}
+
+cmd_list() {
+  local home f name recipe path status rows=""
+  local -A names=()
+  home="$(_apps_home)"
+
+  for f in "$home"/*/config/application.rb "$home"/*.yml "$home"/*.sh; do
+    [[ -f "$f" ]] || continue
+    case "$f" in
+      */config/application.rb) name="${f%/config/application.rb}"; name="${name##*/}" ;;
+      *) name="${f##*/}"; name="${name%.*}" ;;
+    esac
+    names[$name]=1
+  done
+
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    recipe=""
+    for f in "$home/$name.sh" "$home/$name.yml"; do
+      [[ -f "$f" ]] && { recipe="$f"; break; }
+    done
+    if [[ -f "$home/$name/config/application.rb" ]]; then
+      status=created path="$home/$name"
+    else
+      status="not created" path=""
+    fi
+    rows+="$(anfs_row "$name" "$status" "$recipe" "$path")"$'\n'
+  done < <(printf '%s\n' "${!names[@]}" | sort)
+
+  printf '%s' "$rows" | anfs_table "APP STATUS RECIPE PATH" "app status recipe path"
+  [[ -n "$rows" ]] || anfs_json_on || warn "no apps or recipes in $(anfs_display "$home")"
 }
 
 cmd_server() {

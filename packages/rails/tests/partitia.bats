@@ -167,6 +167,26 @@ EOF
   [[ "$output" != *notes* ]]
 }
 
+@test "list shows apps and recipes not made yet; --json gives objects" {
+  mkdir -p "$HOME/apps/demo/config" "$HOME/apps/single/config" "$HOME/apps/notes"
+  touch "$HOME/apps/demo/config/application.rb" "$HOME/apps/single/config/application.rb"
+  echo "config: {}" > "$HOME/apps/single.yml"
+  echo "config: {}" > "$HOME/apps/multi.yml"
+  touch "$HOME/apps/dust.sh"
+  export PARTITIA_APPS_HOME="$HOME/apps"
+  run "$PT" ls
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "demo"$'\t'"created"$'\t'"-"$'\t'"~/apps/demo" ]
+  [ "${lines[1]}" = "dust"$'\t'"not created"$'\t'"~/apps/dust.sh"$'\t'"-" ]
+  [ "${lines[2]}" = "multi"$'\t'"not created"$'\t'"~/apps/multi.yml"$'\t'"-" ]
+  [ "${lines[3]}" = "single"$'\t'"created"$'\t'"~/apps/single.yml"$'\t'"~/apps/single" ]
+  [ "${#lines[@]}" -eq 4 ]
+  run env -u ANFS_TABLE "$PT" list --json
+  [[ "$output" == '[{"app":"demo","status":"created","recipe":null,'* ]]
+  PARTITIA_APPS_HOME="$HOME/apps/notes" run "$PT" list
+  [[ "$output" == *"no apps or recipes in ~/apps/notes"* ]]
+}
+
 @test "server runs bin/dev with BINDING and PORT, from an engine's dummy" {
   engine
   mkdir -p "$HOME/eng/spec/dummy/bin"
