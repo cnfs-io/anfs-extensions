@@ -18,6 +18,3 @@ templates:
         install: :required
       okcomputer:
         install: :skip
-  x_cnfs:
-    features:
-      - Chorus

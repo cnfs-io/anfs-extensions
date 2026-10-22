@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'pry'
 require 'yaml'
 require 'bundler'
 require 'active_support/core_ext/hash/deep_merge'
@@ -19,7 +18,8 @@ class Config
   def strict? = config[:strict] || false
 end
 
-def config_x = @config_x ||= Config.new(**config_values)
+# Other top-level keys (an app's `recipe:`) are for pt, not the templates
+def config_x = @config_x ||= Config.new(**config_values.slice(:config, :templates))
 
 def config_values
   @config_values||= template_config_files.each_with_object({}) do |file, hash|
@@ -27,12 +27,20 @@ def config_values
   end.deep_symbolize_keys
 end
 
+# Answers, later ones winning: partitia.yml in each config path (an app's own records the recipe
+# it was made from), the recipe `pt new <recipe> <name>` names (PARTITIA_RECIPE), then <app>.yml
+# beside the app
 def template_config_files
   @config_files ||= (
     template_config_paths.map{ |path| path.join('partitia.yml') }.
+    append(recipe_file).compact.
     append(init_path.join("#{app_name}.yml")).
     select(&:exist?)
   )
+end
+
+def recipe_file
+  ENV["PARTITIA_RECIPE"].to_s.empty? ? nil : Pathname.new(ENV["PARTITIA_RECIPE"])
 end
 
 def template_config_paths
@@ -86,7 +94,6 @@ class Template
 
     # Format arguments: "phlex-rails", "~> 2.4", ">= 2.0"
     formatted_args = ([name.inspect] + requirements.map(&:inspect)).join(", ")
-    binding.pry
 
     @generator.inject_into_file gemspec_file, before: /^end/ do
       "  spec.add_dependency #{formatted_args}\n"

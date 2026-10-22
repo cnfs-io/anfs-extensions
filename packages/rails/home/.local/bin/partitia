@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # partitia — create, run and work in the Rails apps and engines built on Partitia
 #
-# Apps are made by `rails new` with the templates in ~/.config/rails (railsrc applies them); an
-# app's recipe is <name>.yml beside it in PARTITIA_APPS_HOME, which the templates read as their
-# answers. Engines are `rails plugin new` with the same templates.
+# Apps are made by `rails new` with the templates in ~/.config/rails (railsrc applies them). A
+# recipe is the templates' answers: `new <recipe> <name>` takes <recipe>.yml from PARTITIA_APPS_HOME
+# or ~/.config/rails/recipes (single, multi), and <name>.yml beside the app is read too. Engines
+# are `rails plugin new` with the same templates.
 set -euo pipefail
 # A job's copy of this tool runs instead when ANFS_WORK names one (lib/anfs/work.sh)
 [ -z "${ANFS_WORK:-}" ] || [ ! -f "$HOME/.local/lib/anfs/work.sh" ] || . "$HOME/.local/lib/anfs/work.sh"
@@ -45,12 +46,14 @@ EX_UNAVAIL=69
 
 CLI_TOOL=partitia
 
-cli_cmd new "Create a Rails app in PARTITIA_APPS_HOME with the templates. A recipe,
-<name>.yml beside it, answers them; a <name>.sh there runs instead of rails new.
-Other options go on to rails new" \
+cli_cmd new "Create a Rails app in PARTITIA_APPS_HOME with the templates. The recipe
+answers them: <recipe>.yml in PARTITIA_APPS_HOME, else ~/.config/rails/recipes (single,
+multi: the partitia engines, wired), and <name>.yml beside the app; a <name>.sh there
+runs instead of rails new. Other options go on to rails new" \
   --opt "-f --force: Replace an app that is already there" \
-  --passthrough --arg "name"
-cli_cmd list "Apps in PARTITIA_APPS_HOME, and recipes not made yet: APP STATUS RECIPE PATH" \
+  --passthrough --arg "[recipe]" --arg "name"
+cli_cmd list "Apps in PARTITIA_APPS_HOME, and recipes not made yet: APP STATUS RECIPE PATH
+(RECIPE: what the app was made from, recorded in its partitia.yml, else <name>.yml)" \
   --alias ls
 cli_cmd server "Run the app (or an engine's dummy) on PARTITIA_BIND, through bin/dev when
 there is one; without a port, the first free one from PARTITIA_PORT" \
@@ -170,13 +173,42 @@ _port_free() {
   ! (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
 }
 
+# A recipe by name: <recipe>.yml in the apps dir $1, else the shipped one beside the templates
+_recipe_path() {
+  local f
+  for f in "$1/$2.yml" "$RAILS_TEMPLATES_HOME/recipes/$2.yml"; do
+    [[ -f "$f" ]] && { echo "$f"; return 0; }
+  done
+  return 1
+}
+
+# The recipes there are: the apps dir's <name>.yml, then the shipped ones
+_recipes() {
+  local f
+  for f in "$1"/*.yml "$RAILS_TEMPLATES_HOME"/recipes/*.yml; do
+    [[ -f "$f" ]] && { f="${f##*/}"; echo "${f%.yml}"; }
+  done | awk '!seen[$0]++'
+}
+
+# new [recipe] name [rails new options]: a second word that is not an option makes the first
+# the recipe
 cmd_new() {
-  local name="$1" home dir
+  local recipe="" recipe_file="" name home dir
+  if [[ $# -ge 2 && "$2" != -* ]]; then
+    recipe="$1"
+    shift
+  fi
+  name="$1"
   shift
   [[ "$name" =~ ^[a-zA-Z][a-zA-Z0-9_-]*$ ]] || anfs_fail "$CLI_EX_USAGE" "not an app name: $name"
+  [[ -z "$recipe" || "$recipe" =~ ^[a-zA-Z][a-zA-Z0-9_-]*$ ]] || anfs_fail "$CLI_EX_USAGE" "not a recipe: $recipe"
   _need_rails
   home="$(_apps_home)"
   dir="$home/$name"
+  if [[ -n "$recipe" ]]; then
+    recipe_file="$(_recipe_path "$home" "$recipe")" ||
+      anfs_fail "$CLI_EX_USAGE" "no recipe $recipe (there are: $(_recipes "$home" | paste -sd' ' -))"
+  fi
 
   if [[ -e "$dir" ]]; then
     ${CLI_OPT[force]:-false} || die "$(anfs_display "$dir") is already there; -f replaces it"
@@ -184,10 +216,13 @@ cmd_new() {
     anfs_info "Removed $(anfs_display "$dir")"
   fi
 
-  [[ ! -f "$home/$name.yml" ]] || anfs_info "Recipe: $(anfs_display "$home/$name.yml")"
+  [[ -z "$recipe_file" ]] || anfs_info "Recipe: $(anfs_display "$recipe_file")"
+  [[ ! -f "$home/$name.yml" || "$home/$name.yml" == "$recipe_file" ]] || anfs_info "Recipe: $(anfs_display "$home/$name.yml")"
   if [[ -f "$home/$name.sh" ]]; then
     anfs_info "Running $(anfs_display "$home/$name.sh")"
-    (cd "$home" && PARTITIA_APP="$name" bash "./$name.sh" "$@")
+    (cd "$home" && PARTITIA_APP="$name" PARTITIA_RECIPE="$recipe_file" bash "./$name.sh" "$@")
+  elif [[ -n "$recipe_file" ]]; then
+    (cd "$home" && PARTITIA_RECIPE="$recipe_file" rails new "$name" "$@")
   else
     (cd "$home" && rails new "$name" "$@")
   fi
@@ -212,8 +247,10 @@ cmd_list() {
 
   while IFS= read -r name; do
     [[ -n "$name" ]] || continue
-    recipe=""
-    for f in "$home/$name.sh" "$home/$name.yml"; do
+    # What the app recorded (partitia.yml, written by the partitia template), else <name>.sh/.yml
+    recipe="$(sed -nE "s/^recipe:[[:space:]]*[\"']?([A-Za-z0-9_-]+).*/\1/p" "$home/$name/partitia.yml" 2>/dev/null | head -n 1 || true)"
+    [[ -z "$recipe" ]] || recipe="$(_recipe_path "$home" "$recipe" || echo "$recipe")"
+    [[ -n "$recipe" ]] || for f in "$home/$name.sh" "$home/$name.yml"; do
       [[ -f "$f" ]] && { recipe="$f"; break; }
     done
     if [[ -f "$home/$name/config/application.rb" ]]; then
@@ -937,6 +974,11 @@ complete_app() {
   for d in "$home"/*/config/application.rb; do
     [[ -f "$d" ]] && { d="${d%/config/application.rb}"; echo "${d##*/}"; }
   done
+  return 0
+}
+
+complete_recipe() {
+  _recipes "$PARTITIA_APPS_HOME"
   return 0
 }
 

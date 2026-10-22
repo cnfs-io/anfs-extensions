@@ -7,7 +7,6 @@ unless defined?(tpl)
   validate_context
 end
 
-binding.pry
 # The remaining gems only make sense if they are installed in an app
 # return unless app?
 

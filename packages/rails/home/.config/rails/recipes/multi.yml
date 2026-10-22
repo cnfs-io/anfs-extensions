@@ -1,0 +1,22 @@
+---
+# pt new multi <name>: a multi-tenant app on the partitia engines, the tenant from the subdomain
+# (*.localhost) (ROADMAP D5). Merged over partitia.yml; a <name>.yml beside the app is merged
+# over this.
+templates:
+  partitia:
+    engines: [tenanted, support, dev, telemetry, iam, cognito]
+    # Demo tenants: http://acme.localhost:3000
+    tenants: [acme]
+  # Every gem the dev template would ask about is answered, so rails new asks nothing
+  dev:
+    gems:
+      ruby-lsp-rspec:
+        install: :required
+      ruby-lsp-rails:
+        install: :required
+      factory_bot_rails:
+        install: :required
+      rspec-rails:
+        install: :required
+  # The UI (Phlex, RubyUI) is D7
+  ui: false

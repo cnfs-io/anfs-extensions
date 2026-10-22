@@ -26,7 +26,7 @@ setup() {
   CALLS="$BATS_TEST_TMPDIR/calls"
   export CALLS
   stub rails <<'EOF'
-echo "rails $*" >> "$CALLS"
+echo "rails $*${PARTITIA_RECIPE:+ (recipe $PARTITIA_RECIPE)}" >> "$CALLS"
 # rails new NAME / rails plugin new ... NAME: make what it would
 if [[ "$1" == new ]]; then mkdir -p "$2/config" && touch "$2/config/application.rb"; fi
 if [[ "$1" == plugin ]]; then mkdir -p "${@: -1}"; fi
@@ -86,6 +86,64 @@ engine() {
   PARTITIA_APPS_HOME="$HOME/apps" run "$PT" new single
   [ "$status" -eq 0 ]
   [[ "$output" == *"Recipe: ~/apps/single.yml"* ]]
+}
+
+@test "new <recipe> <name> takes the recipe from PARTITIA_APPS_HOME, else the shipped ones" {
+  export PARTITIA_APPS_HOME="$HOME/apps"
+  mkdir -p "$TEMPLATES/recipes"
+  echo "templates: {}" > "$TEMPLATES/recipes/single.yml"
+  echo "templates: {}" > "$TEMPLATES/recipes/multi.yml"
+  run "$PT" new single demo --skip-kamal
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Recipe: ~/.config/rails/recipes/single.yml"* ]]
+  [ "$(cat "$CALLS")" = "rails new demo --skip-kamal (recipe $TEMPLATES/recipes/single.yml)" ]
+  # One in the apps dir wins over the shipped one
+  echo "templates: {}" > "$HOME/apps/multi.yml"
+  : > "$CALLS"
+  run "$PT" new multi other
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "rails new other (recipe $HOME/apps/multi.yml)" ]
+}
+
+@test "new: one word is the name, and an option after it is not a recipe" {
+  export PARTITIA_APPS_HOME="$HOME/apps"
+  mkdir -p "$TEMPLATES/recipes"
+  echo "templates: {}" > "$TEMPLATES/recipes/single.yml"
+  run "$PT" new single
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "rails new single" ]
+  : > "$CALLS"
+  run "$PT" new demo --database sqlite3
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "rails new demo --database sqlite3" ]
+}
+
+@test "new refuses a recipe that is not there, naming the ones that are" {
+  export PARTITIA_APPS_HOME="$HOME/apps"
+  mkdir -p "$TEMPLATES/recipes"
+  echo "templates: {}" > "$TEMPLATES/recipes/single.yml"
+  echo "templates: {}" > "$HOME/apps/mine.yml"
+  run "$PT" new nope demo
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"no recipe nope (there are: mine single)"* ]]
+  [ ! -e "$HOME/apps/demo" ]
+  [ ! -s "$CALLS" ]
+  run "$PT" new ../x demo
+  [ "$status" -eq 64 ]
+  run "$PT" __complete new ""
+  [[ "$output" == *mine* && "$output" == *single* ]]
+}
+
+@test "new <recipe> passes the recipe to <name>.sh too" {
+  mkdir -p "$TEMPLATES/recipes"
+  echo "templates: {}" > "$TEMPLATES/recipes/multi.yml"
+  cat > "$HOME/apps/dust.sh" <<'EOF'
+echo "script $PARTITIA_APP $PARTITIA_RECIPE" >> "$CALLS"
+mkdir -p "$PARTITIA_APP"
+EOF
+  PARTITIA_APPS_HOME="$HOME/apps" run "$PT" new multi dust
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "script dust $TEMPLATES/recipes/multi.yml" ]
 }
 
 @test "new refuses an app that is there, and -f replaces it" {
@@ -207,6 +265,67 @@ EOF
   [[ "$output" == '[{"app":"demo","status":"created","recipe":null,'* ]]
   PARTITIA_APPS_HOME="$HOME/apps/notes" run "$PT" list
   [[ "$output" == *"no apps or recipes in ~/apps/notes"* ]]
+}
+
+@test "list shows the recipe an app recorded in its partitia.yml" {
+  mkdir -p "$TEMPLATES/recipes" "$HOME/apps/one/config" "$HOME/apps/two/config" "$HOME/apps/three/config"
+  echo "templates: {}" > "$TEMPLATES/recipes/multi.yml"
+  touch "$HOME/apps/one/config/application.rb" "$HOME/apps/two/config/application.rb" "$HOME/apps/three/config/application.rb"
+  printf '# made by pt new\nrecipe: multi\ntemplates: {}\n' > "$HOME/apps/one/partitia.yml"
+  printf 'recipe: gone\n' > "$HOME/apps/two/partitia.yml"
+  echo "config: {}" > "$HOME/apps/three.yml"
+  PARTITIA_APPS_HOME="$HOME/apps" run "$PT" ls
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "one"$'\t'"created"$'\t'"~/.config/rails/recipes/multi.yml"$'\t'"~/apps/one" ]
+  [ "${lines[1]}" = "three"$'\t'"created"$'\t'"~/apps/three.yml"$'\t'"~/apps/three" ]
+  [ "${lines[2]}" = "two"$'\t'"created"$'\t'"gone"$'\t'"~/apps/two" ]
+}
+
+# The shipped recipes over partitia.yml, merged as the templates merge them (lib.rb's config_x),
+# for an app at ~/apps/app
+recipe_config() {
+  ruby -e 'require "active_support"; require "erb"; require "pathname"
+    def destination_root = ARGV[1]
+    def app_name = File.basename(ARGV[1])
+    require ARGV[0] + "/lib"
+    c = config_x
+    puts "strict=#{c.strict?} templates=#{c.templates.reject { |_, v| v == false }.keys.sort.join(",")}"
+    puts "engines=#{Array(c.templates.dig(:partitia, :engines)).join(",")}"
+    puts "tenants=#{Array(c.templates.dig(:partitia, :tenants)).join(",")}"
+    asks = (c.templates.dig(:dev, :gems) || {}).select { |_, g| [nil, :optional].include?(g[:install]) }.keys
+    puts "dev asks=#{asks.join(",")}"' "$RAILS_SRC" "$HOME/apps/app"
+}
+
+@test "the single and multi recipes select the engines in D3's order, and answer every question" {
+  RAILS_SRC="$BATS_TEST_DIRNAME/../home/.config/rails"
+  ruby -e 'require "active_support"' 2>/dev/null || skip "no ruby with activesupport"
+  mkdir -p "$HOME/apps/app"
+  cp "$RAILS_SRC/partitia.yml" "$TEMPLATES/partitia.yml"
+  PARTITIA_RECIPE="$RAILS_SRC/recipes/single.yml" run recipe_config
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "strict=true templates=dev,partitia" ]
+  [ "${lines[1]}" = "engines=support,dev,telemetry,iam,cognito" ]
+  [ "${lines[2]}" = "tenants=" ]
+  [ "${lines[3]}" = "dev asks=" ]
+  PARTITIA_RECIPE="$RAILS_SRC/recipes/multi.yml" run recipe_config
+  [ "${lines[0]}" = "strict=true templates=dev,partitia" ]
+  [ "${lines[1]}" = "engines=tenanted,support,dev,telemetry,iam,cognito" ]
+  [ "${lines[2]}" = "tenants=acme" ]
+  [ "${lines[3]}" = "dev asks=" ]
+  # The recipe wins over the app's recorded partitia.yml; <name>.yml beside the app over both
+  printf 'recipe: x\ntemplates:\n  partitia:\n    engines: [support]\n' > "$HOME/apps/app/partitia.yml"
+  PARTITIA_RECIPE="$RAILS_SRC/recipes/multi.yml" run recipe_config
+  [ "$status" -eq 0 ]
+  [ "${lines[1]}" = "engines=tenanted,support,dev,telemetry,iam,cognito" ]
+  PARTITIA_RECIPE="" run recipe_config
+  [ "${lines[1]}" = "engines=support" ]
+  printf 'templates:\n  partitia:\n    engines: [iam]\n' > "$HOME/apps/app.yml"
+  PARTITIA_RECIPE="$RAILS_SRC/recipes/multi.yml" run recipe_config
+  [ "${lines[1]}" = "engines=iam" ]
+  # No recipe at all: no partitia template, as before
+  rm "$HOME/apps/app.yml" "$HOME/apps/app/partitia.yml"
+  PARTITIA_RECIPE="" run recipe_config
+  [ "${lines[0]}" = "strict=true templates=dev,ui" ]
 }
 
 @test "server runs bin/dev with BINDING and PORT, from an engine's dummy" {

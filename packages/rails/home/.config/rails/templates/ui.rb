@@ -43,7 +43,6 @@ if tpl.selected_gems.include?("lookbook")
     mount Lookbook::Engine, at: "/lookbook"
   end
 RUBY
-  # binding.pry
   if tpl.gem_installed?("rspec-rails")
     if app?
       environment "config.lookbook.preview_paths = [ \"spec/components/previews\" ]", env: "development"
