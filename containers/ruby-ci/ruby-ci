@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# ruby-ci <dir>... — inside the ruby-ci container: clone /src (what is committed, as CI sees
+# it), then for each gem dir: a frozen bundle install, rspec when there is a spec/ dir, and
+# rubocop when there is a bin/rubocop.
+#
+# stdout: one tab-separated row per dir: DIR STATUS SPECS LINT (STATUS is passed or failed).
+# stderr: progress, and the tail of each failing step's output. Exit 1 if any dir failed.
+set -uo pipefail
+
+[[ $# -gt 0 ]] || { echo "usage: ruby-ci <dir>..." >&2; exit 64; }
+
+git config --global --add safe.directory '*'
+git clone -q /src /tmp/repo || { echo "ruby-ci: cannot clone /src" >&2; exit 1; }
+
+failed=0
+for dir in "$@"; do
+  status=passed specs=- lint=-
+  log="/tmp/$dir.log"
+  echo "ruby-ci: $dir" >&2
+
+  if [[ ! -d "/tmp/repo/$dir" ]]; then
+    printf '%s\t%s\t%s\t%s\n' "$dir" failed "no such dir" -
+    failed=1
+    continue
+  fi
+  cd "/tmp/repo/$dir" || exit 1
+
+  if ! bundle install --quiet >"$log" 2>&1; then
+    printf '%s\t%s\t%s\t%s\n' "$dir" failed "bundle failed" -
+    tail -n 20 "$log" >&2
+    failed=1
+    continue
+  fi
+
+  if [[ -d spec ]]; then
+    bundle exec rspec >"$log" 2>&1 || status=failed
+    specs=$(grep -E '^[0-9]+ examples?, ' "$log" | tail -n 1)
+    [[ -n "$specs" ]] || specs="did not run"
+    [[ "$status" == passed ]] || tail -n 30 "$log" >&2
+  fi
+
+  if [[ -x bin/rubocop ]]; then
+    if bin/rubocop >"$log" 2>&1; then
+      lint="no offenses"
+    else
+      lint=$(grep -oE '[0-9]+ offenses? detected' "$log" | tail -n 1)
+      [[ -n "$lint" ]] || lint="did not run"
+      status=failed
+      grep -E ': [CWEF]: ' "$log" | head -n 20 >&2
+    fi
+  fi
+
+  [[ "$status" == passed ]] || failed=1
+  printf '%s\t%s\t%s\t%s\n' "$dir" "$status" "$specs" "$lint"
+done
+
+exit "$failed"

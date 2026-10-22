@@ -64,6 +64,10 @@ cli_group template "The Rails templates in ~/.config/rails"
 cli_cmd "template list" "Templates: NAME PATH" --alias ls
 cli_cmd "template apply" "Apply a template to the app (or an engine's dummy)" \
   --passthrough --arg "template"
+cli_cmd ci "Run what the repo's CI runs (.github/workflows/ci.yml: its RUBY_VERSION and gem
+matrix) in a throwaway Linux container (pcm's ruby-ci): GEM STATUS SPECS LINT. Only
+committed work is tested, as in CI" \
+  --arg "[gem...]"
 cli_cmd path "Print an app's dir; without one, the other end of an engine and its dummy
 (the dummy from anywhere in the engine, the engine from anywhere in the dummy)" \
   --arg "[app]"
@@ -293,6 +297,46 @@ cmd_template_apply() {
   _rails_in app:template LOCATION="$file" "$@"
 }
 
+# The repo's CI workflow: its root, Ruby version and gem matrix (CI_ROOT, CI_RUBY, CI_GEMS)
+_ci_workflow() {
+  CI_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not in a git repo"
+  local wf="$CI_ROOT/.github/workflows/ci.yml" matrix
+  [[ -f "$wf" ]] || die "no .github/workflows/ci.yml in $(anfs_display "$CI_ROOT")"
+  CI_RUBY="$(sed -nE 's/^[[:space:]]*RUBY_VERSION:[[:space:]]*"?ruby-([0-9][0-9.]*)"?.*/\1/p' "$wf" | head -n 1)"
+  [[ -n "$CI_RUBY" ]] || die "no 'RUBY_VERSION: ruby-<version>' in $(anfs_display "$wf")"
+  matrix="$(sed -nE 's/^[[:space:]]*gem:[[:space:]]*\[(.*)\].*/\1/p' "$wf" | head -n 1)"
+  read -ra CI_GEMS <<< "${matrix//,/ }"
+  [[ ${#CI_GEMS[@]} -gt 0 ]] || die "no 'gem: [ ... ]' matrix in $(anfs_display "$wf")"
+}
+
+cmd_ci() {
+  command -v pcm >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "pcm is not installed (ppm install pcm)"
+  _ci_workflow
+
+  local -a gems=()
+  local gem g known rows rc=0
+  for gem in "$@"; do
+    known=false
+    for g in "${CI_GEMS[@]}"; do [[ "$g" == "$gem" ]] && known=true; done
+    $known || anfs_fail "$CLI_EX_USAGE" "$gem is not in the CI matrix (${CI_GEMS[*]})"
+    gems+=("$gem")
+  done
+  [[ ${#gems[@]} -gt 0 ]] || gems=("${CI_GEMS[@]}")
+
+  [[ -z "$(git -C "$CI_ROOT" status --porcelain)" ]] ||
+    warn "uncommitted changes are not tested (CI sees what is committed)"
+  anfs_info "Ruby $CI_RUBY: ${gems[*]}" >&2
+
+  rows="$(RUBY_CI_SRC="$CI_ROOT" RUBY_CI_TAG="$CI_RUBY" pcm run ruby-ci -- ruby-ci "${gems[@]}")" || rc=$?
+  [[ -n "$rows" ]] || die "pcm run ruby-ci failed (exit $rc) before testing anything"
+  local dir st specs lint
+  while IFS=$'\t' read -r dir st specs lint; do
+    # ruby-ci writes - for nothing; the table's empty cell is - on a terminal, null in JSON
+    anfs_row "$dir" "$st" "${specs#-}" "${lint#-}"
+  done <<< "$rows" | anfs_table "GEM STATUS SPECS LINT" "gem status specs lint"
+  [[ $rc -eq 0 ]] || exit 1
+}
+
 cmd_path() {
   if [[ $# -gt 0 ]]; then
     local dir
@@ -341,6 +385,15 @@ complete_template() {
   for f in "$RAILS_TEMPLATES_HOME"/templates/[^_]*.rb; do
     [[ -f "$f" ]] && { f="${f##*/}"; echo "${f%.rb}"; }
   done
+  return 0
+}
+
+complete_gem() {
+  local root wf
+  root="$(git rev-parse --show-toplevel 2>/dev/null)" || return 0
+  wf="$root/.github/workflows/ci.yml"
+  [[ -f "$wf" ]] || return 0
+  sed -nE 's/^[[:space:]]*gem:[[:space:]]*\[(.*)\].*/\1/p' "$wf" | head -n 1 | tr ', ' '\n\n' | sed '/^$/d'
   return 0
 }
 

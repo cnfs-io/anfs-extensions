@@ -4,6 +4,7 @@
 #
 #   bats packages/rails/tests/partitia.bats
 
+bats_require_minimum_version 1.5.0
 unset ANFS_WORK ANFS_WORK_SAID  # a person's ANFS_WORK never reaches a test (lib/anfs/work.sh)
 
 setup() {
@@ -249,6 +250,80 @@ EOF
   [ "$(cat "$CALLS")" = "tail -F $HOME/eng/spec/dummy/log/test.log" ]
   run "$PT" log staging
   [ "$status" -eq 64 ]
+}
+
+# A git repo at $HOME/repo with a CI workflow like partitia's
+ci_repo() {
+  mkdir -p "$HOME/repo/.github/workflows" "$HOME/repo/one" "$HOME/repo/two"
+  cat > "$HOME/repo/.github/workflows/ci.yml" <<'EOF'
+env:
+  RUBY_VERSION: ruby-4.0.7
+jobs:
+  lint:
+    strategy:
+      matrix:
+        gem: [ one, two ]
+EOF
+  git -C "$HOME/repo" init -q
+  git -C "$HOME/repo" -c user.email=t@t -c user.name=t add -A
+  git -C "$HOME/repo" -c user.email=t@t -c user.name=t commit -qm init
+  # pcm: records how it was run; prints $PCM_ROWS and exits $PCM_RC
+  stub pcm <<'EOF'
+echo "pcm $* src=$RUBY_CI_SRC tag=$RUBY_CI_TAG" >> "$CALLS"
+[[ -n "${PCM_ROWS:-}" ]] && printf '%b' "$PCM_ROWS"
+exit "${PCM_RC:-0}"
+EOF
+}
+
+@test "ci runs the workflow's Ruby and gem matrix through pcm run ruby-ci" {
+  ci_repo
+  cd "$HOME/repo/one"
+  PCM_ROWS='one\tpassed\t3 examples, 0 failures\tno offenses\ntwo\tpassed\t-\tno offenses\n' run --separate-stderr "$PT" ci
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "pcm run ruby-ci -- ruby-ci one two src=$HOME/repo tag=4.0.7" ]
+  [ "${lines[0]}" = "one"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"no offenses" ]
+  [ "${lines[1]}" = "two"$'\t'"passed"$'\t'"-"$'\t'"no offenses" ]
+  [[ "$stderr" == *"Ruby 4.0.7: one two"* ]]
+  [ "${#lines[@]}" -eq 2 ]
+  run --separate-stderr env -u ANFS_TABLE PCM_ROWS='one\tpassed\t-\tno offenses\n' "$PT" ci one --json
+  [ "$output" = '[{"gem":"one","status":"passed","specs":null,"lint":"no offenses"}]' ]
+}
+
+@test "ci takes gems from the matrix, and refuses one that is not in it" {
+  ci_repo
+  cd "$HOME/repo"
+  PCM_ROWS='two\tpassed\t-\tno offenses\n' run "$PT" ci two
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "pcm run ruby-ci -- ruby-ci two src=$HOME/repo tag=4.0.7" ]
+  run "$PT" ci three
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"three is not in the CI matrix (one two)"* ]]
+}
+
+@test "ci shows the rows and exits 1 when a gem failed; fails plainly when nothing ran" {
+  ci_repo
+  cd "$HOME/repo"
+  PCM_ROWS='one\tfailed\t3 examples, 1 failure\tno offenses\n' PCM_RC=1 run --separate-stderr "$PT" ci one
+  [ "$status" -eq 1 ]
+  [ "${lines[0]}" = "one"$'\t'"failed"$'\t'"3 examples, 1 failure"$'\t'"no offenses" ]
+  PCM_RC=126 run "$PT" ci one
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"pcm run ruby-ci failed (exit 126) before testing anything"* ]]
+}
+
+@test "ci warns that uncommitted work is not tested; needs a repo with a workflow" {
+  ci_repo
+  touch "$HOME/repo/one/new.rb"
+  cd "$HOME/repo"
+  PCM_ROWS='one\tpassed\t-\t-\n' run "$PT" ci one
+  [[ "$output" == *"uncommitted changes are not tested"* ]]
+  rm "$HOME/repo/.github/workflows/ci.yml"
+  run "$PT" ci
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no .github/workflows/ci.yml"* ]]
+  cd "$HOME"
+  run "$PT" ci
+  [[ "$output" == *"not in a git repo"* ]]
 }
 
 @test "template apply runs app:template in the app with the template's path" {

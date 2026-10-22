@@ -1,0 +1,21 @@
+# ruby-ci — a repo's Ruby CI job, run locally in a throwaway Linux container.
+#
+# A job, not a service: `pcm run ruby-ci -- ruby-ci <dir>...` (partitia's `pt ci` sets
+# RUBY_CI_SRC and RUBY_CI_TAG from the repo's CI workflow). Every variable, with its
+# default, lives in .env.schema.
+
+x-pcm:
+  allow_mounts:
+    - ${RUBY_CI_SRC}
+
+services:
+  ci:
+    image: ${RUBY_CI_IMAGE}:${RUBY_CI_TAG}
+    environment:
+      BUNDLE_FROZEN: "true"
+    volumes:
+      # The repo, read-only; the job clones it, so only what is committed is tested (as in CI)
+      - ${RUBY_CI_SRC}:/src:ro
+      - ./ruby-ci:/usr/local/bin/ruby-ci:ro
+      # Installed gems, kept between runs, one directory per Ruby
+      - ${PCM_VOLUMES_HOME}/ruby-ci/bundle-${RUBY_CI_TAG}:/usr/local/bundle
