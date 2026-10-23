@@ -1,18 +1,23 @@
 # frozen_string_literal: true
 
-# partitia.rb: wire an app with the partitia engines its recipe selects (ROADMAP D5).
+# partitia.rb: wire an app with the engines its recipe selects (ROADMAP D5, D6.5).
 #
 # The recipe is the answers file (`cnfs new single <name>`: recipes/single.yml):
 #
 #   templates:
 #     partitia:
 #       engines: [support, dev, telemetry, iam, cognito]   # + tenanted for multi
+#       tenancy: multi                                     # optional: single or multi
 #       tenants: [acme]                                    # demo tenants (with tenanted)
 #
-# Each engine is added to the Gemfile by gem name, from gem-local's links ($RUBY_LOCAL_GEMS_HOME,
-# `gem-local list`), then bundled; its installer runs in the D3 order (tenanted first, while
-# database.yml is still stock), then db:prepare, then (with tenanted) db:seed provisions the
-# platform database and the demo tenants. The app records its recipe in ./partitia.yml, so
+# The recipe names the engines asked for, by short name (iam, okf) or gem name (appwork-okf);
+# partitia's and appwork's alike. The engine catalog (catalog.rb beside these templates: each
+# linked engine's gemspec metadata, partitia.requires, .tenancy, .install_after...) adds what
+# they require, checks tenancy, and orders the installers (tenanted first: support installs after
+# it). Each engine is added to the Gemfile by gem name, from gem-local's links
+# ($RUBY_LOCAL_GEMS_HOME, `gem-local list`), then bundled; the installers run in that order,
+# then db:prepare, then (with tenanted) db:seed provisions the platform database and the demo
+# tenants. The app records its recipe in ./partitia.yml, so
 # `cnfs template apply partitia` in it does the same again; the installers are idempotent, so a
 # second run changes nothing. With iam and cognito it adds /me, the page a sign-in is checked on
 # (D6), and ends with how the first sign-in goes (root's bootstrap link token).
@@ -23,15 +28,30 @@ unless defined?(tpl)
   validate_context
 end
 
+require Pathname.new(ENV.fetch("XDG_CONFIG_HOME", "#{Dir.home}/.config")).join("rails/catalog").to_s
+
 set_template(__FILE__, self)
 
-# Engines in install order: tenanted before anything that edits database.yml. dev has no
-# installer (ARCHITECTURE Q1).
-def partitia_known_engines = %w[tenanted support dev telemetry iam cognito]
-
+# The engines the recipe asks for, as it names them
 def partitia_engines
   @partitia_engines ||= Array(tpl.config[:engines]).map(&:to_s)
 end
+
+# single or multi when the recipe says; else the catalog infers it (multi with tenanted)
+def partitia_tenancy
+  @partitia_tenancy ||= tpl.config[:tenancy]&.to_s
+end
+
+# The catalog's answer: the engines (asked first, then what they require), the install order, the
+# tenancy. Fails the template with the catalog's reason.
+def partitia_resolution
+  @partitia_resolution ||= CnfsCatalog.load(partitia_gems_home).resolve(partitia_engines, tenancy: partitia_tenancy)
+rescue CnfsCatalog::Error => e
+  raise Thor::Error, "partitia: #{e.message}"
+end
+
+# Whether the app has an engine (short or gem name), asked for or required
+def partitia_has?(*names) = names.all? { |n| partitia_resolution.include?(n) }
 
 def partitia_tenants
   @partitia_tenants ||= Array(tpl.config[:tenants]).map(&:to_s)
@@ -50,8 +70,9 @@ end
 # The Gemfile reads gem-local's home when bundler runs, so no path into anyone's home is written
 # into it
 def partitia_add_gems
-  missing = partitia_engines.reject { |e| partitia_gem_in_gemfile?("partitia-#{e}") }
-  return say_status(:identical, "Gemfile (partitia-#{partitia_engines.join(', partitia-')})", :blue) if missing.empty?
+  engines = partitia_resolution.engines
+  missing = engines.reject { |e| partitia_gem_in_gemfile?(e.name) }
+  return say_status(:identical, "Gemfile (#{engines.join(', ')})", :blue) if missing.empty?
 
   gemfile = File.read(File.join(destination_root, "Gemfile"))
   unless gemfile.include?("partitia_gems =")
@@ -62,8 +83,9 @@ def partitia_add_gems
     RUBY
   end
   missing.each do |engine|
-    line = %(gem "partitia-#{engine}", path: "\#{partitia_gems}/partitia-#{engine}")
-    line = "group :development, :test do\n  #{line}\nend" if engine == "dev"
+    line = %(gem "#{engine.name}", path: "\#{partitia_gems}/#{engine.name}")
+    # partitia.groups (dev's: development test)
+    line = "group #{engine.groups.map { |g| ":#{g}" }.join(', ')} do\n  #{line}\nend" if engine.groups.any?
     append_to_file "Gemfile", "#{line}\n"
   end
 end
@@ -77,6 +99,7 @@ def partitia_record_recipe
            elsif init_path.join("#{app_name}.yml").exist? then app_name
            end
   section = { "engines" => partitia_engines }
+  section["tenancy"] = partitia_tenancy if partitia_tenancy
   section["tenants"] = partitia_tenants unless partitia_tenants.empty?
   doc = { "recipe" => recipe, "templates" => { "partitia" => section } }.compact
   create_file "partitia.yml", <<~YAML
@@ -206,7 +229,7 @@ def partitia_app_file(rel, content)
 end
 
 def partitia_me_page
-  return unless (%w[iam cognito] - partitia_engines).empty?
+  return unless partitia_has?("iam", "cognito")
 
   partitia_app_file "app/controllers/me_controller.rb", PARTITIA_ME_CONTROLLER
   partitia_app_file "app/views/me/show.html.erb", PARTITIA_ME_VIEW
@@ -233,10 +256,10 @@ end
 
 # What the first sign-in needs (cognito fails closed: root claims itself with its link token)
 def partitia_first_sign_in_note
-  return unless (%w[iam cognito] - partitia_engines).empty?
+  return unless partitia_has?("iam", "cognito")
 
-  tenant = partitia_engines.include?("tenanted") ? " TENANT=#{partitia_tenants.first || '<subdomain>'}" : ""
-  host = partitia_engines.include?("tenanted") ? "#{partitia_tenants.first || '<subdomain>'}.localhost" : "localhost"
+  tenant = partitia_has?("tenanted") ? " TENANT=#{partitia_tenants.first || '<subdomain>'}" : ""
+  host = partitia_has?("tenanted") ? "#{partitia_tenants.first || '<subdomain>'}.localhost" : "localhost"
   say ""
   say "First sign-in (root claims itself; cognito's policy is invite-only):", :green
   say "  cnfs services && cnfs server"
@@ -245,23 +268,31 @@ def partitia_first_sign_in_note
   say "  cnfs smoke --login#{tenant.empty? ? '' : " --host #{host}"} does the same headless, as Authentik's akadmin"
 end
 
+# Each engine's installer (<prefix>:<dir>:install), in the catalog's order; dev has none (Q1)
 def partitia_install
-  (partitia_known_engines - %w[dev]).each do |engine|
-    next unless partitia_engines.include?(engine)
-
-    rails_command "generate partitia:#{engine}:install", abort_on_failure: true
+  partitia_resolution.installers.each do |installer|
+    rails_command "generate #{installer}", abort_on_failure: true
   end
   partitia_me_page
   rails_command "db:prepare", abort_on_failure: true
-  if partitia_engines.include?("tenanted") && partitia_tenants.any?
+  if partitia_has?("tenanted") && partitia_tenants.any?
     partitia_seed_tenants
     rails_command "db:seed", abort_on_failure: true
   end
   partitia_first_sign_in_note
 end
 
+# What the catalog made of the recipe
+def partitia_say_resolution
+  r = partitia_resolution
+  say_status :engines, "#{r.tenancy}-tenant: #{r.engines.join(', ')}", :green
+  r.added.each { |e| say_status :added, "#{e.name} (#{r.reasons[e.name]})", :green }
+  say_status :order, r.installers.join(", "), :green
+end
+
 # Read now: other templates' after_bundle blocks change tpl before this one's runs
 partitia_engines
+partitia_tenancy
 partitia_tenants
 
 if partitia_engines.empty?
@@ -269,15 +300,9 @@ if partitia_engines.empty?
 elsif !app?
   say "partitia: engines are installed into apps, not plugins; skipped", :yellow
 else
-  unknown = partitia_engines - partitia_known_engines
-  raise Thor::Error, "partitia: no such engine: #{unknown.join(', ')} (#{partitia_known_engines.join(', ')})" if unknown.any?
-
-  absent = partitia_engines.reject { |e| File.exist?(File.join(partitia_gems_home, "partitia-#{e}", "partitia-#{e}.gemspec")) }
-  if absent.any?
-    raise Thor::Error, "partitia: not linked in #{partitia_gems_home}: partitia-#{absent.join(', partitia-')} " \
-                       "(gem-local build)"
-  end
-
+  # Resolved before anything is written: an unknown or unlinked engine, a tenancy clash or an
+  # install-order cycle stops here
+  partitia_say_resolution
   partitia_add_gems
   partitia_record_recipe
   partitia_ignore_local_secrets
