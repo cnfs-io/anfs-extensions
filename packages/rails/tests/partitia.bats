@@ -935,6 +935,24 @@ EOF2
   [ "$status" -eq 64 ]
 }
 
+@test "smoke in a multi-tenant app: the apex login is a 404; --host checks a tenant's redirect" {
+  PROBE='pt:slug\tshop\npt:service\tshop\npt:errors\ton\npt:cognito\thttp://localhost:9000/application/o/shop/\npt:tenanted\n'
+  smoke_app
+  LOGIN="404 " run --separate-stderr "$PT" smoke --timeout 0
+  [ "$status" -eq 0 ]
+  [ "${lines[1]}" = "/login-here/login"$'\t'"ok"$'\t'"404 on the apex: no sign-in there (--host <subdomain>.localhost checks a tenant's)" ]
+  grep -qx "curl http://localhost:3000/login-here/login" "$CALLS"
+  run --separate-stderr "$PT" smoke --timeout 0
+  [ "$status" -eq 1 ]
+  [ "${lines[1]}" = "/login-here/login"$'\t'"fail"$'\t'"302 on the apex, not a 404: a multi-tenant app's apex is no sign-in (partitia-tenanted)" ]
+  : > "$CALLS"; rm -f "$REPORTED"
+  run --separate-stderr "$PT" smoke --host acme.localhost --timeout 0
+  [ "$status" -eq 0 ]
+  [ "${lines[1]}" = "/login-here/login"$'\t'"ok"$'\t'"302 to http://localhost:9000 (the issuer's host)" ]
+  grep -qx "curl http://acme.localhost:3000/login-here/login" "$CALLS"
+  [[ "$output$stderr" != *sekrit* ]]
+}
+
 @test "smoke --login fails on a wrong password, a refused sign-in or no bootstrap task" {
   smoke_app
   login_curl

@@ -86,11 +86,8 @@ is serving it): /up, /auth/login to the IdP, a forced error in GlitchTip, a trac
 CHECK STATUS DETAIL. Exit 1 if any fail" \
   --opt "--url URL: The app's base URL (default http://localhost:PARTITIA_PORT)" \
   --opt "--timeout SECONDS: How long to wait for GlitchTip and Tempo (default PARTITIA_SMOKE_TIMEOUT)" \
-  --opt "--login: Also sign in through Authentik, headless, as its bootstrap admin (akadmin): the
-OIDC code flow with a curl cookie jar, to the app's /me. While the app's root is unclaimed it
-claims it (bin/rails partitia:iam:bootstrap's link token). Row login" \
-  --opt "--host HOST: Where --login signs in (default the --url host); a tenant's, e.g.
-acme.localhost, in a multi-tenant app" \
+  --opt "--login: Also sign in through Authentik, headless, as its bootstrap admin (akadmin), to the app's /me (claims an unclaimed root with its bootstrap link token). Row login" \
+  --opt "--host HOST: Where the login redirect is checked and --login signs in (default the --url host): a tenant's, e.g. acme.localhost, in a multi-tenant app, whose apex is no sign-in (a 404)" \
   --arg "[app]"
 cli_cmd path "Print an app's dir; without one, the other end of an engine and its dummy
 (the dummy from anywhere in the engine, the engine from anywhere in the dummy)" \
@@ -936,13 +933,20 @@ _smoke_login_flow() {
 }
 
 # The login row: the root's state (and token) from the app, the password from authentik, the flow
-_smoke_login() {
-  local url="$1" host="${CLI_OPT[host]:-}" base tenant="" out root="" token="" detail
-  base="$url"
+# The base URL on --host (default the --url host)
+_smoke_base() {
+  local url="$1" host="${CLI_OPT[host]:-}"
   if [[ -n "$host" ]]; then
     [[ "$host" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || anfs_fail "$CLI_EX_USAGE" "not a host: $host"
-    base="$(sed -E "s|^(https?://)[^:/]+|\1$host|" <<< "$url")"
+    sed -E "s|^(https?://)[^:/]+|\1$host|" <<< "$url"
+  else
+    echo "$url"
   fi
+}
+
+_smoke_login() {
+  local url="$1" host base tenant="" out root="" token="" detail
+  base="$(_smoke_base "$url")" || exit
   if $SMOKE_TENANTED; then
     host="$(sed -E 's|^https?://([^:/]+).*|\1|' <<< "$base")"
     tenant="${host%%.*}"
@@ -1012,21 +1016,28 @@ cmd_smoke() {
   elif [[ "$code" == 000 ]]; then _smoke_row /up fail "nothing at $url (pt server; --url)"
   else _smoke_row /up fail "$code from $url/up, not 200"; fi
 
-  # The sign-in redirect: to the issuer's host, never printing the URL (it carries state and PKCE)
+  # The sign-in redirect: to the issuer's host, never printing the URL (it carries state and PKCE).
+  # On --host when given. A multi-tenant app's apex is no sign-in: there it is a 404.
   if $cognito; then
-    local login location want got
-    login="$url$(_cognito_mount)/login"
-    read -r code location < <(curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' --max-time 15 "$login" || echo 000)
+    local path location want got base apex=false
+    path="$(_cognito_mount)/login"
+    base="$(_smoke_base "$url")" || exit
+    if $SMOKE_TENANTED && [[ -z "${CLI_OPT[host]:-}" ]]; then apex=true; fi
+    read -r code location < <(curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' --max-time 15 "$base$path" || echo 000)
     want="$(sed -nE 's|^(https?://[^/]+).*|\1|p' <<< "$issuer")"
     got="$(sed -nE 's|^(https?://[^/]+).*|\1|p' <<< "${location:-}")"
-    if [[ "$code" == 302 && -n "$want" && "$got" == "$want" ]]; then
-      _smoke_row "${login#"$url"}" ok "302 to $got (the issuer's host)"
+    if $apex && [[ "$code" == 404 ]]; then
+      _smoke_row "$path" ok "404 on the apex: no sign-in there (--host <subdomain>.localhost checks a tenant's)"
+    elif $apex && [[ "$code" == 302 ]]; then
+      _smoke_row "$path" fail "302 on the apex, not a 404: a multi-tenant app's apex is no sign-in (partitia-tenanted)"
+    elif [[ "$code" == 302 && -n "$want" && "$got" == "$want" ]]; then
+      _smoke_row "$path" ok "302 to $got (the issuer's host)"
     elif [[ "$code" == 302 ]]; then
-      _smoke_row "${login#"$url"}" fail "302 to ${got:-nowhere}, not the issuer's host ${want:-(no issuer)}"
+      _smoke_row "$path" fail "302 to ${got:-nowhere}, not the issuer's host ${want:-(no issuer)}"
     elif [[ "$code" == 000 ]]; then
-      _smoke_row "${login#"$url"}" fail "no answer from $url"
+      _smoke_row "$path" fail "no answer from $base"
     else
-      _smoke_row "${login#"$url"}" fail "$code, not a 302 to the IdP"
+      _smoke_row "$path" fail "$code, not a 302 to the IdP"
     fi
   else
     _smoke_row /auth/login skip "no partitia-cognito in the app"
