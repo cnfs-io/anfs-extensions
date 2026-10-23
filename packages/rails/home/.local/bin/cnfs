@@ -37,6 +37,7 @@ if [[ -f "$ANFS_LIB_DIR/config.sh" ]]; then source "$ANFS_LIB_DIR/config.sh"; fi
 anfs_tool_paths cnfs
 : "${CNFS_APPS_HOME:=$CNFS_DATA_HOME/apps}"
 : "${CNFS_BIND:=0.0.0.0}"
+: "${CNFS_HOST:=localhost}"
 : "${CNFS_PORT:=3000}"
 : "${CNFS_SECRETS_STORE:=local}"
 : "${CNFS_FNOX_PROVIDER:=}"
@@ -72,10 +73,16 @@ CNFS_SECRETS_STORE, never to the screen. Exit 1 if any failed or disagree" \
 cli_cmd smoke "The D6 acceptance, cheap, against the app as served (cnfs services ran, cnfs server
 is serving it): /up, /auth/login to the IdP, a forced error in GlitchTip, a trace in Tempo:
 CHECK STATUS DETAIL. Exit 1 if any fail" \
-  --opt "--url URL: The app's base URL (default http://localhost:CNFS_PORT)" \
+  --opt "--url URL: The app's base URL (default http://CNFS_HOST:CNFS_PORT)" \
   --opt "--timeout SECONDS: How long to wait for GlitchTip and Tempo (default CNFS_SMOKE_TIMEOUT)" \
   --opt "--login: Also sign in through Authentik, headless, as its bootstrap admin (akadmin), to the app's /me (claims an unclaimed root with its bootstrap link token). Row login" \
   --opt "--host HOST: Where the login redirect is checked and --login signs in (default the --url host): a tenant's, e.g. acme.localhost, in a multi-tenant app, whose apex is no sign-in (a 404)" \
+  --arg "[app]"
+cli_cmd bootstrap "The first sign-in: bin/rails partitia:iam:bootstrap with the app's address
+(URL=http://CNFS_HOST:CNFS_PORT, a tenant's with --tenant), which prints ROOT=, and while root
+is unclaimed LINK_TOKEN= and LOGIN_URL=, the URL to sign in once at (a secret: single use)" \
+  --opt "--tenant SUBDOMAIN: A multi-tenant app's tenant (platform: the platform database)" \
+  --opt "--url URL: The app's base URL the browser uses (default http://CNFS_HOST:CNFS_PORT, the tenant's subdomain on it)" \
   --arg "[app]"
 cli_group engine "Rails engines"
 cli_cmd "engine new" "Create a mountable engine with an RSpec dummy (spec/dummy) in the
@@ -109,9 +116,14 @@ the environment wins):
   CNFS_APPS_HOME      Where apps are made and their recipes are
                       (default ~/.local/share/cnfs/apps)
   CNFS_BIND           The address the server binds (default 0.0.0.0)
+  CNFS_HOST           The host the browser reaches the app and Authentik on
+                      (default localhost; the server's IP for a browser on
+                      another machine): services registers the callback and
+                      issuer on it, server, smoke and bootstrap use it
   CNFS_PORT           The first port the server tries (default 3000); services
-                      registers http://localhost:<it>/<cognito mount>/callback,
-                      and with tenanted http://<any subdomain>.localhost:<it>/...
+                      registers http://CNFS_HOST:<it>/<cognito mount>/callback,
+                      and with tenanted on localhost
+                      http://<any subdomain>.localhost:<it>/...
   CNFS_SECRETS_STORE  Where services puts secrets: local (default;
                       config/partitia_<engine>.local.yml, gitignored) or fnox
                       (fnox set, in the app's fnox.toml)
@@ -297,7 +309,7 @@ cmd_server() {
       warn "fnox.toml is here but fnox is not installed: running without its secrets"
     fi
   fi
-  anfs_info "$(anfs_display "$app") on http://$CNFS_BIND:$port"
+  anfs_info "$(anfs_display "$app") on http://$CNFS_HOST:$port (bound to $CNFS_BIND)"
   if [[ -x bin/dev ]]; then
     # rails server reads BINDING, so it holds through foreman and Procfile.dev
     BINDING="$CNFS_BIND" PORT="$port" exec "${under[@]}" bin/dev
@@ -612,12 +624,23 @@ _svc_tenant_redirect_regex() {
 }
 
 _svc_authentik() {
-  local rc=0 args=("slug=$SVC_SLUG" "redirect=http://localhost:$CNFS_PORT$(_cognito_mount)/callback")
-  # Multi-tenant: the apex stays a strict redirect, the tenants' subdomains match the regex
-  [[ -z "$SVC_TENANTED" ]] || args+=("redirect_regex=$(_svc_tenant_redirect_regex)")
+  local rc=0 args=("slug=$SVC_SLUG" "redirect=http://$CNFS_HOST:$CNFS_PORT$(_cognito_mount)/callback") note=""
+  # Multi-tenant: the apex stays a strict redirect, the tenants' subdomains match the regex. Only
+  # on localhost (*.localhost resolves to loopback); over an IP the tenants need wildcard DNS
+  # (ROADMAP: multi-tenant over an IP), so none are registered
+  if [[ -n "$SVC_TENANTED" ]]; then
+    if [[ "$CNFS_HOST" == localhost ]]; then args+=("redirect_regex=$(_svc_tenant_redirect_regex)")
+    else note="; no tenant callbacks: subdomains of $CNFS_HOST need wildcard DNS (not supported yet)"; fi
+  fi
+  # Not localhost: authentik's issuer follows the request's host, so the app's back channel must
+  # use the browser's host too
+  [[ "$CNFS_HOST" == localhost ]] || args+=("host=$CNFS_HOST")
   if $SVC_DOWN; then
     _svc_pcm deprovision authentik "${args[@]}" || rc=$?
-    if [[ $rc -eq 0 ]]; then _svc_row authentik deprovisioned "slug $SVC_SLUG"
+    if [[ $rc -eq 0 ]]; then
+      local gone
+      gone="$(_local_delete cognito issuer)" || gone=""
+      _svc_row authentik deprovisioned "slug $SVC_SLUG${gone:+; issuer removed from $gone}"
     else _svc_row authentik failed "pcm deprovision authentik exited $rc"; fi
     return 0
   fi
@@ -625,18 +648,28 @@ _svc_authentik() {
   [[ $rc -eq 0 ]] || { _svc_row authentik failed "pcm provision authentik exited $rc"; return 0; }
 
   # Not secrets, and deterministic: the app's committed config should already say the same
-  local issuer client_id what=""
+  local issuer client_id what="" where=""
   issuer="$(_svc_val ISSUER || true)" client_id="$(_svc_val CLIENT_ID || true)"
   if [[ -z "$SVC_COGNITO_SET" ]]; then
-    _svc_row authentik provisioned "$issuer (cognito's config not read: the app has no Partitia::Cognito::Config)"
+    _svc_row authentik provisioned "$issuer (cognito's config not read: the app has no Partitia::Cognito::Config)$note"
     return 0
+  fi
+  # The committed config says localhost; another host's issuer goes in the local file (not a
+  # secret, so there whatever CNFS_SECRETS_STORE says), and comes out again on localhost
+  if [[ "$CNFS_HOST" != localhost && -n "$issuer" ]]; then
+    where="$(_local_put cognito issuer "$issuer")" || { _svc_row authentik failed "issuer not written to config/partitia_cognito.local.yml"; return 0; }
+    SVC_ISSUER="$issuer" note="; issuer in $where$note"
+  elif [[ -n "$(_local_delete cognito issuer)" ]]; then
+    # What the app says now, without the local file's
+    SVC_ISSUER="$(_rails_in runner -e development "$SERVICES_PROBE" 2>/dev/null | awk -F'\t' '$1 == "cnfs:cognito" { v = $2 } END { print v }')"
+    note="; issuer removed from config/partitia_cognito.local.yml$note"
   fi
   [[ "$issuer" == "$SVC_ISSUER" ]] || what+="issuer ${SVC_ISSUER:-unset}, pcm's $issuer; "
   [[ "$client_id" == "$SVC_CLIENT_ID" ]] || what+="client_id ${SVC_CLIENT_ID:-unset}, pcm's $client_id; "
   if [[ -n "$what" ]]; then
     _svc_row authentik mismatch "development config: ${what%; }"
   else
-    _svc_row authentik provisioned "$issuer"
+    _svc_row authentik provisioned "$issuer$note"
   fi
 }
 
@@ -687,27 +720,44 @@ _svc_telemetry() {
   _svc_row telemetry configured "GRAFANA_DASHBOARDS_DIR=$dir (set in $(anfs_display "$env_file"))"
 }
 
+# Engine $1's setting $2 = $3 in config/partitia_<engine>.local.yml (the value on stdin, never
+# argv). anyway_config merges config/<name>.local.yml over <name>.yml in development only
+# (Anyway::Settings.use_local_files). The local file is merged as it is, not by environment, so
+# the key is top-level. Prints the file.
+_local_put() {
+  local rel="config/partitia_$1.local.yml"
+  printf '%s' "$3" | ruby -ryaml -e '
+    f, k = ARGV
+    h = File.exist?(f) ? (YAML.safe_load_file(f) || {}) : {}
+    v = $stdin.read
+    exit 0 if h[k] == v
+    h[k] = v
+    File.write(f, YAML.dump(h))
+    File.chmod(0o600, f)' "$SVC_APP/$rel" "$2" || return 1
+  _gitignore_local
+  echo "$rel"
+}
+
+# Remove engine $1's setting $2 from its local file, and the file once nothing is left in it.
+# Prints the file when the key was there; nothing when it was not.
+_local_delete() {
+  local rel="config/partitia_$1.local.yml"
+  [[ -f "$SVC_APP/$rel" ]] || return 0
+  ruby -ryaml -e '
+    f, k, rel = ARGV
+    h = YAML.safe_load_file(f) || {}
+    exit 0 unless h.key?(k)
+    h.delete(k)
+    h.empty? ? File.delete(f) : File.write(f, YAML.dump(h))
+    puts rel' "$SVC_APP/$rel" "$2" "$rel"
+}
+
 # Store secret $3 as engine $1's setting $2 (from stdin to whatever holds it, never argv).
 # Prints where it went.
 _secret_put() {
   local engine="$1" key="$2" value="$3"
   case "$CNFS_SECRETS_STORE" in
-    local)
-      # anyway_config merges config/<name>.local.yml over <name>.yml in development only
-      # (Anyway::Settings.use_local_files). The local file is merged as it is, not by
-      # environment, so the key is top-level.
-      local rel="config/partitia_$engine.local.yml"
-      printf '%s' "$value" | ruby -ryaml -e '
-        f, k = ARGV
-        h = File.exist?(f) ? (YAML.safe_load_file(f) || {}) : {}
-        v = $stdin.read
-        exit 0 if h[k] == v
-        h[k] = v
-        File.write(f, YAML.dump(h))
-        File.chmod(0o600, f)' "$SVC_APP/$rel" "$key" || return 1
-      _gitignore_local
-      echo "$rel"
-      ;;
+    local) _local_put "$engine" "$key" "$value" ;;
     fnox)
       local var="PARTITIA_${engine^^}_${key^^}"
       local -a p=()
@@ -725,18 +775,7 @@ _secret_put() {
 _secret_delete() {
   local engine="$1" key="$2"
   case "$CNFS_SECRETS_STORE" in
-    local)
-      local rel="config/partitia_$engine.local.yml"
-      [[ -f "$SVC_APP/$rel" ]] || return 0
-      # Prints the file when the key was there; deletes the file when nothing is left in it
-      ruby -ryaml -e '
-        f, k, rel = ARGV
-        h = YAML.safe_load_file(f) || {}
-        exit 0 unless h.key?(k)
-        h.delete(k)
-        h.empty? ? File.delete(f) : File.write(f, YAML.dump(h))
-        puts rel' "$SVC_APP/$rel" "$key" "$rel" || return 1
-      ;;
+    local) _local_delete "$engine" "$key" ;;
     fnox)
       local var="PARTITIA_${engine^^}_${key^^}"
       # Only the app's own fnox.toml, where services put it (fnox remove fails on a missing key)
@@ -956,7 +995,14 @@ _smoke_login_flow() {
   [[ "$code" == 200 ]] || { echo "/me answered $code after the callback"; return 1; }
   LOGIN_WHO="$(sed -nE 's|.*<dd id="principal">(.*)</dd>.*|\1|p' "$LOGIN_JAR.me" | head -n 1)"
   LOGIN_DB="$(sed -nE 's|.*<dd id="database">(.*)</dd>.*|\1|p' "$LOGIN_JAR.me" | head -n 1)"
-  [[ -n "$LOGIN_WHO" ]] || { echo "/me shows no principal"; return 1; }
+  if [[ -z "$LOGIN_WHO" ]]; then
+    # A refused sign-in lands on /me too (cognito's after_failure_path), with the reason
+    local alert
+    alert="$(sed -nE 's|.*<p id="alert">(.*)</p>.*|\1|p' "$LOGIN_JAR.me" | head -n 1)"
+    if [[ -n "$alert" ]]; then echo "the sign-in was refused: $alert (log/development.log)"
+    else echo "/me shows no principal"; fi
+    return 1
+  fi
 }
 
 # The login row: the root's state (and token) from the app, the password from authentik, the flow
@@ -1013,7 +1059,7 @@ _smoke_login() {
 cmd_smoke() {
   command -v pcm >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "pcm is not installed (ppm install pcm)"
   command -v curl >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "curl is not installed"
-  local url="${CLI_OPT[url]:-http://localhost:$CNFS_PORT}" timeout="${CLI_OPT[timeout]:-$CNFS_SMOKE_TIMEOUT}"
+  local url="${CLI_OPT[url]:-http://$CNFS_HOST:$CNFS_PORT}" timeout="${CLI_OPT[timeout]:-$CNFS_SMOKE_TIMEOUT}"
   url="${url%/}"
   [[ "$url" =~ ^https?://[^/]+$ ]] || anfs_fail "$CLI_EX_USAGE" "not a base URL: $url (http://host:port)"
   [[ "$timeout" =~ ^[0-9]+$ ]] || anfs_fail "$CLI_EX_USAGE" "not a number of seconds: $timeout"
@@ -1123,6 +1169,32 @@ cmd_smoke() {
   _smoke_row trace "${trace_row%%"$ANFS_US"*}" "${trace_row#*"$ANFS_US"}"
   printf '%s' "$SMOKE_ROWS" | anfs_table "CHECK STATUS DETAIL" "check status detail"
   [[ $SMOKE_FAILED -eq 0 ]] || exit 1
+}
+
+# --- bootstrap: the first sign-in's URL ---------------------------------------------------------
+
+cmd_bootstrap() {
+  local tenant="${CLI_OPT[tenant]:-}" url="${CLI_OPT[url]:-}"
+  [[ -z "$tenant" || "$tenant" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || anfs_fail "$CLI_EX_USAGE" "not a subdomain: $tenant"
+  if [[ -z "$url" ]]; then
+    url="http://$CNFS_HOST:$CNFS_PORT"
+    if [[ -n "$tenant" && "$tenant" != platform ]]; then
+      # A tenant is a subdomain: *.localhost resolves by itself, an IP has none
+      [[ ! "$CNFS_HOST" =~ ^[0-9.]+$ ]] ||
+        anfs_fail "$CLI_EX_USAGE" "a tenant's address is a subdomain, and $CNFS_HOST is an IP: multi-tenant over an IP needs wildcard DNS (not supported yet); --url gives the address"
+      url="http://$tenant.$CNFS_HOST:$CNFS_PORT"
+    fi
+  fi
+  url="${url%/}"
+  [[ "$url" =~ ^https?://[^/]+$ ]] || anfs_fail "$CLI_EX_USAGE" "not a base URL: $url (http://host:port)"
+  # The platform database has no address of its own (the apex is no sign-in): no LOGIN_URL
+  # unless --url names one
+  [[ "$tenant" != platform || -n "${CLI_OPT[url]:-}" ]] || url=""
+  SVC_APP="$(_app_arg "${1:-}")"
+  cd "$SVC_APP"
+  _need_rails
+  # Its stdout is the point (ROOT=, LINK_TOKEN=, LOGIN_URL=); its stderr says what to do
+  _smoke_bin_rails partitia:iam:bootstrap ${tenant:+TENANT=$tenant} ${url:+URL=$url}
 }
 
 cmd_path() {

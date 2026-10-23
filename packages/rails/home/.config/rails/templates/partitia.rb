@@ -123,44 +123,112 @@ def partitia_seed_tenants
 end
 
 # The page a sign-in is checked on (ROADMAP D6): /me requires sign-in (to the IdP when signed
-# out) and shows who is signed in, from which database. cognito lands there after sign-in. Tiny ERB
-# on purpose: the app's UI is D7's (Phlex). App-owned, written once.
+# out) and shows who is signed in, from which database. cognito lands there after sign-in, and
+# after a failed one (after_failure_path), whose reason it shows from the flash. Tiny ERB on
+# purpose: the app's UI is partitia-ui's (D9). App-owned: written once, and replaced later only
+# while it is still a version this template wrote (PARTITIA_ME_STOCK), so a second apply changes
+# nothing and an app's own edits are kept.
+PARTITIA_ME_CONTROLLER = <<~RUBY
+  # Who is signed in (cnfs new, ROADMAP D6): the page to check a sign-in on. The app's UI is
+  # partitia-ui's (D9).
+  class MeController < ApplicationController
+    include Partitia::Iam::Authenticatable
+
+    def show
+      # A failed sign-in lands here with its reason (cognito's after_failure_path): show it
+      return redirect_to(partitia_cognito.login_path) unless current_user || flash[:alert]
+
+      # The database the principal was read from: the tenant's, with partitia-tenanted
+      @database = Partitia::Iam::Principal.connection_db_config.database if current_user
+    end
+  end
+RUBY
+
+PARTITIA_ME_VIEW = <<~ERB
+  <%# Tiny on purpose: the app's UI is partitia-ui's (D9) %>
+  <% if flash[:alert] %><p id="alert"><%= flash[:alert] %></p><% end %>
+  <% if flash[:notice] %><p id="notice"><%= flash[:notice] %></p><% end %>
+  <% if current_user %>
+    <h1>Signed in</h1>
+    <dl>
+      <dt>Name</dt><dd id="name"><%= current_user.name %></dd>
+      <dt>Email</dt><dd id="email"><%= current_user.email %></dd>
+      <dt>Principal</dt><dd id="principal"><%= current_user.to_urn %><%= " (root)" if current_user.root? %></dd>
+      <dt>Database</dt><dd id="database"><%= @database %></dd>
+    </dl>
+    <%= button_to "Sign out", partitia_cognito.logout_path, method: :delete %>
+  <% else %>
+    <h1>Not signed in</h1>
+    <p><%= link_to "Sign in", partitia_cognito.login_path %></p>
+  <% end %>
+ERB
+
+# What earlier versions of this template wrote, which it may replace
+PARTITIA_ME_STOCK = {
+  "app/controllers/me_controller.rb" => [<<~RUBY],
+    # Who is signed in (cnfs new, ROADMAP D6): the page to check a sign-in on. The app's UI is D7's.
+    class MeController < ApplicationController
+      include Partitia::Iam::Authenticatable
+
+      def show
+        return redirect_to(partitia_cognito.login_path) unless current_user
+
+        # The database the principal was read from: the tenant's, with partitia-tenanted
+        @database = Partitia::Iam::Principal.connection_db_config.database
+      end
+    end
+  RUBY
+  "app/views/me/show.html.erb" => [<<~ERB]
+    <h1>Signed in</h1>
+    <dl>
+      <dt>Name</dt><dd id="name"><%= current_user.name %></dd>
+      <dt>Email</dt><dd id="email"><%= current_user.email %></dd>
+      <dt>Principal</dt><dd id="principal"><%= current_user.to_urn %><%= " (root)" if current_user.root? %></dd>
+      <dt>Database</dt><dd id="database"><%= @database %></dd>
+    </dl>
+    <%= button_to "Sign out", partitia_cognito.logout_path, method: :delete %>
+  ERB
+}.freeze
+
+# Write an app-owned file once; replace it only while it is what an earlier version wrote
+def partitia_app_file(rel, content)
+  path = File.join(destination_root, rel)
+  return create_file(rel, content) unless File.exist?(path)
+
+  current = File.read(path)
+  return if current == content
+
+  if PARTITIA_ME_STOCK.fetch(rel, []).include?(current)
+    create_file rel, content, force: true # §5: stock file only (an earlier version of this template's)
+  else
+    say_status :keep, "#{rel} (yours: edited since cnfs wrote it)", :yellow
+  end
+end
+
 def partitia_me_page
   return unless (%w[iam cognito] - partitia_engines).empty?
 
-  unless File.exist?(File.join(destination_root, "app/controllers/me_controller.rb"))
-    create_file "app/controllers/me_controller.rb", <<~RUBY
-      # Who is signed in (cnfs new, ROADMAP D6): the page to check a sign-in on. The app's UI is D7's.
-      class MeController < ApplicationController
-        include Partitia::Iam::Authenticatable
-
-        def show
-          return redirect_to(partitia_cognito.login_path) unless current_user
-
-          # The database the principal was read from: the tenant's, with partitia-tenanted
-          @database = Partitia::Iam::Principal.connection_db_config.database
-        end
-      end
-    RUBY
-  end
-  unless File.exist?(File.join(destination_root, "app/views/me/show.html.erb"))
-    create_file "app/views/me/show.html.erb", <<~ERB
-      <h1>Signed in</h1>
-      <dl>
-        <dt>Name</dt><dd id="name"><%= current_user.name %></dd>
-        <dt>Email</dt><dd id="email"><%= current_user.email %></dd>
-        <dt>Principal</dt><dd id="principal"><%= current_user.to_urn %><%= " (root)" if current_user.root? %></dd>
-        <dt>Database</dt><dd id="database"><%= @database %></dd>
-      </dl>
-      <%= button_to "Sign out", partitia_cognito.logout_path, method: :delete %>
-    ERB
-  end
+  partitia_app_file "app/controllers/me_controller.rb", PARTITIA_ME_CONTROLLER
+  partitia_app_file "app/views/me/show.html.erb", PARTITIA_ME_VIEW
   routes = File.read(File.join(destination_root, "config/routes.rb"))
   route %(get "me", to: "me#show") unless routes.match?(/["']me#show["']/)
-  # Land on it after signing in (the installer leaves this line commented, defaulting to "/")
-  gsub_file "config/initializers/partitia_cognito.rb",
+  # Land on it after signing in, and after a failed sign-in with its reason (the installer leaves
+  # these lines commented, defaulting to "/", where nothing shows the flash)
+  initializer = "config/initializers/partitia_cognito.rb"
+  gsub_file initializer,
             /^# Partitia::Cognito.after_sign_in_path  = "\/"$/,
             %(Partitia::Cognito.after_sign_in_path  = "/me" # cnfs new: the sign-in check page)
+  gsub_file initializer,
+            /^# Partitia::Cognito.after_failure_path  = "\/"$/,
+            %(Partitia::Cognito.after_failure_path  = "/me" # cnfs new: shows why a sign-in failed)
+  # An initializer from before cognito had the slot has no commented line for it
+  return if File.read(File.join(destination_root, initializer)).match?(/^Partitia::Cognito.after_failure_path/)
+
+  append_to_file initializer, <<~RUBY
+
+    # cnfs new: a failed sign-in lands on /me, which shows its reason (the flash)
+    Partitia::Cognito.after_failure_path  = "/me"
+  RUBY
 end
 
 # What the first sign-in needs (cognito fails closed: root claims itself with its link token)
@@ -172,8 +240,8 @@ def partitia_first_sign_in_note
   say ""
   say "First sign-in (root claims itself; cognito's policy is invite-only):", :green
   say "  cnfs services && cnfs server"
-  say "  bin/rails partitia:iam:bootstrap#{tenant}   # prints LINK_TOKEN=<token>, single use"
-  say "  open http://#{host}:3000/auth/login?link_token=<token>, sign in to Authentik; you land on /me"
+  say "  cnfs bootstrap#{tenant.empty? ? '' : " --tenant #{partitia_tenants.first || '<subdomain>'}"}   # prints LOGIN_URL=<url with a link token>, single use"
+  say "  open LOGIN_URL (http://#{host}:3000/auth/login?link_token=<token>), sign in to Authentik; you land on /me"
   say "  cnfs smoke --login#{tenant.empty? ? '' : " --host #{host}"} does the same headless, as Authentik's akadmin"
 end
 

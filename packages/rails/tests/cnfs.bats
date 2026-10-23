@@ -18,7 +18,7 @@ setup() {
   HOME=$(cd "$BATS_TEST_TMPDIR/home" && pwd -P)
   XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
   XDG_STATE_HOME="$HOME/.local/state" XDG_CACHE_HOME="$HOME/.cache"
-  unset CNFS_APPS_HOME CNFS_BIND CNFS_PORT CNFS_CD_FILE ANFS_DEBUG ANFS_JSON
+  unset CNFS_APPS_HOME CNFS_BIND CNFS_HOST CNFS_PORT CNFS_CD_FILE ANFS_DEBUG ANFS_JSON
   unset CNFS_SECRETS_STORE CNFS_FNOX_PROVIDER CNFS_SMOKE_TIMEOUT CNFS_LOGIN_USER CNFS_LOGIN_PASSWORD PCM_CONFIG_HOME PCM_CONTAINERS_HOME
   unset CNFS_CONFIG_HOME CNFS_DATA_HOME CNFS_STATE_HOME CNFS_CACHE_HOME
   export HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
@@ -343,6 +343,9 @@ EOF
   : > "$CALLS"
   CNFS_BIND=127.0.0.1 run "$CNFS" s 4124
   [ "$(cat "$CALLS")" = "bin/dev $HOME/eng/spec/dummy 127.0.0.1 4124" ]
+  # The URL it says is the browser's: CNFS_HOST
+  CNFS_HOST=172.31.16.185 run "$CNFS" s 4124
+  [[ "$output" == *"on http://172.31.16.185:4124 (bound to 0.0.0.0)"* ]]
 }
 
 @test "server without bin/dev runs rails server; outside an app it fails" {
@@ -569,7 +572,10 @@ EOF
 echo "pcm $*" >> "$CALLS"
 [[ " $* " == *" ${PCM_FAIL:-none} "* ]] && exit 1
 case "$1 $2" in
-  "provision authentik") printf 'ISSUER=http://localhost:9000/application/o/shop/\nCLIENT_ID=shop\nCLIENT_TYPE=public\n' ;;
+  "provision authentik")
+    host=localhost
+    for a in "$@"; do [[ "$a" != host=* ]] || host="${a#host=}"; done
+    printf 'ISSUER=http://%s:9000/application/o/shop/\nCLIENT_ID=shop\nCLIENT_TYPE=public\n' "$host" ;;
   "provision glitchtip") printf 'DSN=http://sekrit@localhost:8000/3\nINTERNAL_DSN=http://sekrit@glitchtip_web_1:8000/3\nORG=partitia\nPROJECT=shop\nURL=http://localhost:8000/partitia/issues?project=3\n' ;;
 esac
 exit 0
@@ -604,6 +610,41 @@ EOF
   grep -qxF 'pcm provision authentik --as cnfs/shop slug=shop redirect=http://localhost:4000/login-here/callback redirect_regex=http://[a-z0-9-]+\.localhost:4000/login-here/callback' "$CALLS"
   CNFS_PORT=4000 run --separate-stderr "$CNFS" services --down
   grep -qxF 'pcm deprovision authentik --as cnfs/shop slug=shop redirect=http://localhost:4000/login-here/callback redirect_regex=http://[a-z0-9-]+\.localhost:4000/login-here/callback' "$CALLS"
+}
+
+@test "services on CNFS_HOST: the callback and issuer on that host, the issuer in the app's local yml" {
+  services_app
+  CNFS_HOST=172.31.16.185 CNFS_PORT=4000 run --separate-stderr "$CNFS" services
+  [ "$status" -eq 0 ]
+  grep -qx "pcm provision authentik --as cnfs/shop slug=shop redirect=http://172.31.16.185:4000/login-here/callback host=172.31.16.185" "$CALLS"
+  [ "${lines[0]}" = "authentik"$'\t'"provisioned"$'\t'"http://172.31.16.185:9000/application/o/shop/; issuer in config/partitia_cognito.local.yml" ]
+  run ruby -ryaml -e 'p YAML.load_file("config/partitia_cognito.local.yml")'
+  [ "$output" = '{"issuer" => "http://172.31.16.185:9000/application/o/shop/"}' ]
+  [ "$(grep -cxF '/config/*.local.yml' .gitignore)" -eq 1 ]
+  # Back on localhost the local issuer goes, and the app's own config is compared again
+  run --separate-stderr "$CNFS" services
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "authentik"$'\t'"provisioned"$'\t'"http://localhost:9000/application/o/shop/; issuer removed from config/partitia_cognito.local.yml" ]
+  [ ! -e config/partitia_cognito.local.yml ]
+  grep -qx "pcm provision authentik --as cnfs/shop slug=shop redirect=http://localhost:3000/login-here/callback" "$CALLS"
+  # --down takes it out too
+  CNFS_HOST=172.31.16.185 run --separate-stderr "$CNFS" services
+  printf 'client_id: shop\nissuer: x\n' > config/partitia_cognito.local.yml
+  CNFS_HOST=172.31.16.185 run --separate-stderr "$CNFS" services --down
+  [ "$status" -eq 0 ]
+  grep -qx "pcm deprovision authentik --as cnfs/shop slug=shop redirect=http://172.31.16.185:3000/login-here/callback host=172.31.16.185" "$CALLS"
+  [ "${lines[0]}" = "authentik"$'\t'"deprovisioned"$'\t'"slug shop; issuer removed from config/partitia_cognito.local.yml" ]
+  run ruby -ryaml -e 'p YAML.load_file("config/partitia_cognito.local.yml")'
+  [ "$output" = '{"client_id" => "shop"}' ]
+}
+
+@test "services on an IP registers no tenant callbacks in a multi-tenant app, and says so" {
+  PROBE='cnfs:engine\tpartitia-cognito\tauthentik\t/x\ncnfs:slug\tshop\ncnfs:cognito\thttp://localhost:9000/application/o/shop/\tshop\ncnfs:tenanted\n'
+  services_app
+  CNFS_HOST=172.31.16.185 run --separate-stderr "$CNFS" services
+  [ "$status" -eq 0 ]
+  grep -qx "pcm provision authentik --as cnfs/shop slug=shop redirect=http://172.31.16.185:3000/login-here/callback host=172.31.16.185" "$CALLS"
+  [[ "${lines[0]}" == *"; no tenant callbacks: subdomains of 172.31.16.185 need wildcard DNS (not supported yet)" ]]
 }
 
 @test "services puts the DSN in a gitignored local yml, merging, once" {
@@ -858,7 +899,8 @@ case "$url" in
     esac ;;
   */login-here/callback*) printf '302 %s\n' "${CALLBACK_TO:-$base/me}" ;;
   */me)
-    printf '<dl><dd id="principal">urn:partitia:iam::abc:user/1 (root)</dd>\n<dd id="database">storage/development.sqlite3</dd></dl>\n' > "$out"
+    if [[ -n "${ME_ALERT:-}" ]]; then printf '<p id="alert">%s</p>\n<h1>Not signed in</h1>\n' "$ME_ALERT" > "$out"
+    else printf '<dl><dd id="principal">urn:partitia:iam::abc:user/1 (root)</dd>\n<dd id="database">storage/development.sqlite3</dd></dl>\n' > "$out"; fi
     printf '200' ;;
   *) printf '000' ;;
 esac
@@ -884,6 +926,8 @@ EOF2
   [ "$(grep -m1 -nE '^(pcm exec glitchtip|bin/rails .* error)' "$CALLS" | cut -d: -f2)" = "pcm exec glitchtip" ]
   run env -u ANFS_TABLE "$CNFS" smoke --url http://127.0.0.1:4100/ --json
   [[ "$output" == '[{"check":"/up","status":"ok","detail":"200 from http://127.0.0.1:4100"},'* ]]
+  CNFS_HOST=172.31.16.185 run --separate-stderr "$CNFS" smoke --timeout 0
+  [ "${lines[0]}" = "/up"$'\t'"ok"$'\t'"200 from http://172.31.16.185:3000" ]
 }
 
 @test "smoke fails each check that does not hold, with what to do, and exits 1" {
@@ -986,6 +1030,10 @@ EOF2
   ! grep -q "printenv" "$CALLS"
   CALLBACK_TO=http://localhost:3000/ run --separate-stderr "$CNFS" smoke --login --timeout 0
   [ "${lines[2]}" = "login"$'\t'"fail"$'\t'"/login-here/callback sent us to http://localhost:3000/, not /me: the sign-in was refused (log/development.log)" ]
+  # A refused sign-in lands on /me with its reason (cognito's after_failure_path)
+  rm -f "$AK_SIGNED_IN"
+  ME_ALERT="You are not invited" run --separate-stderr "$CNFS" smoke --login --timeout 0
+  [ "${lines[2]}" = "login"$'\t'"fail"$'\t'"the sign-in was refused: You are not invited (log/development.log)" ]
   ROOT_STATE=broken run --separate-stderr "$CNFS" smoke --login --timeout 0
   [ "${lines[2]}" = "login"$'\t'"fail"$'\t'"bin/rails partitia:iam:bootstrap failed (partitia-iam with the task?)" ]
   [[ "$output$stderr" != *sekrit* ]]
@@ -997,4 +1045,33 @@ EOF2
   [ "$status" -eq 0 ]
   [ "${#lines[@]}" -eq 4 ]
   ! grep -q 'bootstrap\|printenv' "$CALLS"
+}
+
+@test "bootstrap runs the task with the app's URL on CNFS_HOST, a tenant's subdomain on it" {
+  smoke_app
+  run --separate-stderr "$CNFS" bootstrap
+  [ "$status" -eq 0 ]
+  grep -qx "bin/rails partitia:iam:bootstrap URL=http://localhost:3000 (RAILS_ENV=development)" "$CALLS"
+  [[ "$output" == *"LINK_TOKEN=tok3n-sekrit"* ]]
+  CNFS_HOST=172.31.16.185 CNFS_PORT=3601 run --separate-stderr "$CNFS" bootstrap
+  grep -qx "bin/rails partitia:iam:bootstrap URL=http://172.31.16.185:3601 (RAILS_ENV=development)" "$CALLS"
+  run --separate-stderr "$CNFS" bootstrap --tenant acme
+  grep -qx "bin/rails partitia:iam:bootstrap TENANT=acme URL=http://acme.localhost:3000 (RAILS_ENV=development)" "$CALLS"
+  # The platform has no address of its own: no URL unless given
+  run --separate-stderr "$CNFS" bootstrap --tenant platform
+  grep -qx "bin/rails partitia:iam:bootstrap TENANT=platform (RAILS_ENV=development)" "$CALLS"
+  run --separate-stderr "$CNFS" bootstrap --tenant acme --url http://acme.example.test:3000/
+  grep -qx "bin/rails partitia:iam:bootstrap TENANT=acme URL=http://acme.example.test:3000 (RAILS_ENV=development)" "$CALLS"
+}
+
+@test "bootstrap refuses a tenant on an IP (no wildcard DNS yet), a bad subdomain and a bad URL" {
+  smoke_app
+  CNFS_HOST=172.31.16.185 run "$CNFS" bootstrap --tenant acme
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"multi-tenant over an IP needs wildcard DNS"* ]]
+  run "$CNFS" bootstrap --tenant 'Acme!'
+  [ "$status" -eq 64 ]
+  run "$CNFS" bootstrap --url http://localhost:3000/x
+  [ "$status" -eq 64 ]
+  ! grep -q bootstrap "$CALLS"
 }
