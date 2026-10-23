@@ -19,7 +19,7 @@ setup() {
   XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
   XDG_STATE_HOME="$HOME/.local/state" XDG_CACHE_HOME="$HOME/.cache"
   unset PARTITIA_APPS_HOME PARTITIA_BIND PARTITIA_PORT PARTITIA_CD_FILE ANFS_DEBUG ANFS_JSON
-  unset PARTITIA_SECRETS_STORE PARTITIA_FNOX_PROVIDER PARTITIA_SMOKE_TIMEOUT PCM_CONFIG_HOME PCM_CONTAINERS_HOME
+  unset PARTITIA_SECRETS_STORE PARTITIA_FNOX_PROVIDER PARTITIA_SMOKE_TIMEOUT PARTITIA_LOGIN_USER PARTITIA_LOGIN_PASSWORD PCM_CONFIG_HOME PCM_CONTAINERS_HOME
   unset PARTITIA_CONFIG_HOME PARTITIA_DATA_HOME PARTITIA_STATE_HOME PARTITIA_CACHE_HOME
   export HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
   export ANFS_LOG=off ANFS_TABLE=tsv
@@ -572,6 +572,16 @@ EOF
   [[ "$output" != *sekrit* ]]
 }
 
+@test "services also registers every tenant subdomain's callback, as a regex, when the app has tenanted" {
+  PROBE='pt:engine\tpartitia-cognito\tauthentik\t/x\npt:slug\tshop\npt:cognito\thttp://localhost:9000/application/o/shop/\tshop\npt:tenanted\n'
+  services_app
+  PARTITIA_PORT=4000 run --separate-stderr "$PT" services
+  [ "$status" -eq 0 ]
+  grep -qxF 'pcm provision authentik --as partitia/shop slug=shop redirect=http://localhost:4000/login-here/callback redirect_regex=http://[a-z0-9-]+\.localhost:4000/login-here/callback' "$CALLS"
+  PARTITIA_PORT=4000 run --separate-stderr "$PT" services --down
+  grep -qxF 'pcm deprovision authentik --as partitia/shop slug=shop redirect=http://localhost:4000/login-here/callback redirect_regex=http://[a-z0-9-]+\.localhost:4000/login-here/callback' "$CALLS"
+}
+
 @test "services puts the DSN in a gitignored local yml, merging, once" {
   services_app
   printf 'service_name: shop\n' > config/partitia_telemetry.local.yml
@@ -746,7 +756,13 @@ smoke_app() {
   export PROBE REPORTED="$BATS_TEST_TMPDIR/reported"
   cat > "$HOME/shop/bin/rails" <<'EOF2'
 #!/usr/bin/env bash
-if [[ "$3 $4" == *Rails.error.report* ]]; then
+if [[ "$1" == partitia:iam:bootstrap ]]; then
+  echo "bin/rails $* (RAILS_ENV=$RAILS_ENV)" >> "$CALLS"
+  echo "boot noise"
+  if [[ "${ROOT_STATE:-unclaimed}" == claimed ]]; then echo "ROOT=claimed"
+  elif [[ "$ROOT_STATE" == broken ]]; then exit 1
+  else printf 'ROOT=unclaimed\nLINK_TOKEN=tok3n-sekrit\n'; fi
+elif [[ "$3 $4" == *Rails.error.report* ]]; then
   echo "bin/rails $1 $2 $3 error $5" >> "$CALLS"
   touch "$REPORTED"
 else
@@ -780,10 +796,49 @@ case "$*" in
     else
       printf '{"traces":[{"traceID":"old","rootTraceName":"x","startTimeUnixNano":"1000"},{"traceID":"abc123","rootTraceName":"partitia_cognito.sessions_controller.login_start","startTimeUnixNano":"%s000000000"}]}\n' "$(( $(date +%s) + 5 ))"
     fi ;;
+  "exec -s server authentik -- printenv AUTHENTIK_BOOTSTRAP_PASSWORD")
+    echo "pcm exec authentik printenv" >> "$CALLS"
+    echo "pw-sekrit" ;;
   *) echo "pcm $*" >> "$CALLS"; exit 2 ;;
 esac
 EOF2
   cd "$HOME/shop"
+}
+
+# curl for smoke --login: the app at $BASE (default http://localhost:3000) and authentik's
+# authorize endpoint and flow executor, which accept akadmin with password pw-sekrit (sent on
+# stdin). The state, code and link token carry "sekrit": none of it may show.
+login_curl() {
+  export AK_SIGNED_IN="$BATS_TEST_TMPDIR/ak-signed-in"
+  stub curl <<'EOF2'
+url="${*: -1}" out="" data="" base="${BASE:-http://localhost:3000}"
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do [[ "${args[$i]}" == -o ]] && out="${args[$((i + 1))]}"; done
+[[ " $* " != *" --data-binary @- "* ]] || data="$(cat)"
+echo "curl $url" >> "$CALLS"
+[[ -z "$data" ]] || echo "$data" >> "$CALLS.stdin"
+case "$url" in
+  */up) printf '200' ;;
+  */login-here/login | */login-here/login\?link_token=*)
+    printf '302 http://localhost:9000/application/o/authorize/?client_id=shop&state=sekrit\n' ;;
+  http://localhost:9000/application/o/authorize/*)
+    if [[ -f "$AK_SIGNED_IN" ]]; then printf '302 %s/login-here/callback?code=sekrit&state=sekrit\n' "$base"
+    else printf '302 http://localhost:9000/if/flow/default-authentication-flow/?next=%%2Fapplication%%2Fo%%2Fauthorize%%2F%%3Fstate%%3Dsekrit\n'; fi ;;
+  http://localhost:9000/api/v3/flows/executor/default-authentication-flow/\?query=*)
+    case "$data" in
+      "") echo '{"component":"ak-stage-identification"}' ;;
+      *ak-stage-identification*akadmin*) echo '{"component":"ak-stage-password"}' ;;
+      *ak-stage-identification*) echo '{"component":"ak-stage-identification","response_errors":{"uid_field":["no"]}}' ;;
+      *'"password":"pw-sekrit"'*) touch "$AK_SIGNED_IN"; echo '{"component":"xak-flow-redirect","to":"/application/o/authorize/?state=sekrit"}' ;;
+      *) echo '{"component":"ak-stage-password","response_errors":{"password":["wrong"]}}' ;;
+    esac ;;
+  */login-here/callback*) printf '302 %s\n' "${CALLBACK_TO:-$base/me}" ;;
+  */me)
+    printf '<dl><dd id="principal">urn:partitia:iam::abc:user/1 (root)</dd>\n<dd id="database">storage/development.sqlite3</dd></dl>\n' > "$out"
+    printf '200' ;;
+  *) printf '000' ;;
+esac
+EOF2
 }
 
 @test "smoke checks /up, the login redirect, an error in GlitchTip and a trace in Tempo" {
@@ -846,4 +901,58 @@ EOF2
   run "$PT" smoke --timeout soon
   [ "$status" -eq 64 ]
   [ ! -s "$CALLS" ]
+}
+
+@test "smoke --login signs in through authentik's flow executor, claiming root, and shows no secret" {
+  smoke_app
+  login_curl
+  run --separate-stderr "$PT" smoke --login
+  [ "$status" -eq 0 ]
+  [ "${lines[2]}" = "login"$'\t'"ok"$'\t'"akadmin signed in on http://localhost:3000: /me urn:partitia:iam::abc:user/1 (root) in storage/development.sqlite3; claimed root with its bootstrap link token" ]
+  [ "${#lines[@]}" -eq 5 ]
+  grep -qx "bin/rails partitia:iam:bootstrap (RAILS_ENV=development)" "$CALLS"
+  # The link token goes to the app's login; the password only on curl's stdin, never an argument
+  grep -qx "curl http://localhost:3000/login-here/login?link_token=tok3n-sekrit" "$CALLS"
+  grep -q '"password":"pw-sekrit"' "$CALLS.stdin"
+  ! grep -q pw-sekrit "$CALLS"
+  grep -qx "curl http://localhost:3000/me" "$CALLS"
+  [[ "$output$stderr" != *sekrit* ]]
+}
+
+@test "smoke --login on a claimed root signs in with no token; --host signs in on a tenant" {
+  PROBE='pt:slug\tshop\npt:service\tshop\npt:errors\ton\npt:cognito\thttp://localhost:9000/application/o/shop/\npt:tenanted\n'
+  smoke_app
+  login_curl
+  run --separate-stderr "$PT" smoke --login --timeout 0
+  [ "${lines[2]}" = "login"$'\t'"fail"$'\t'"a multi-tenant app signs in on a tenant: --host <subdomain>.localhost" ]
+  ! grep -q bootstrap "$CALLS"
+  : > "$CALLS"
+  ROOT_STATE=claimed BASE=http://acme.localhost:3000 run --separate-stderr "$PT" smoke --login --host acme.localhost --timeout 0
+  [ "${lines[2]}" = "login"$'\t'"ok"$'\t'"akadmin signed in on http://acme.localhost:3000: /me urn:partitia:iam::abc:user/1 (root) in storage/development.sqlite3" ]
+  grep -qx "bin/rails partitia:iam:bootstrap TENANT=acme (RAILS_ENV=development)" "$CALLS"
+  grep -qx "curl http://acme.localhost:3000/login-here/login" "$CALLS"
+  run "$PT" smoke --login --host 'acme.localhost/x'
+  [ "$status" -eq 64 ]
+}
+
+@test "smoke --login fails on a wrong password, a refused sign-in or no bootstrap task" {
+  smoke_app
+  login_curl
+  PARTITIA_LOGIN_PASSWORD=nope run --separate-stderr "$PT" smoke --login --timeout 0
+  [ "$status" -eq 1 ]
+  [ "${lines[2]}" = "login"$'\t'"fail"$'\t'"authentik refused akadmin's password (password)" ]
+  ! grep -q "printenv" "$CALLS"
+  CALLBACK_TO=http://localhost:3000/ run --separate-stderr "$PT" smoke --login --timeout 0
+  [ "${lines[2]}" = "login"$'\t'"fail"$'\t'"/login-here/callback sent us to http://localhost:3000/, not /me: the sign-in was refused (log/development.log)" ]
+  ROOT_STATE=broken run --separate-stderr "$PT" smoke --login --timeout 0
+  [ "${lines[2]}" = "login"$'\t'"fail"$'\t'"bin/rails partitia:iam:bootstrap failed (partitia-iam with the task?)" ]
+  [[ "$output$stderr" != *sekrit* ]]
+}
+
+@test "smoke without --login signs in nowhere" {
+  smoke_app
+  run --separate-stderr "$PT" smoke
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 4 ]
+  ! grep -q 'bootstrap\|printenv' "$CALLS"
 }

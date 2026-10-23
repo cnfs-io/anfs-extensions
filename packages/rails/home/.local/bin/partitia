@@ -86,6 +86,11 @@ is serving it): /up, /auth/login to the IdP, a forced error in GlitchTip, a trac
 CHECK STATUS DETAIL. Exit 1 if any fail" \
   --opt "--url URL: The app's base URL (default http://localhost:PARTITIA_PORT)" \
   --opt "--timeout SECONDS: How long to wait for GlitchTip and Tempo (default PARTITIA_SMOKE_TIMEOUT)" \
+  --opt "--login: Also sign in through Authentik, headless, as its bootstrap admin (akadmin): the
+OIDC code flow with a curl cookie jar, to the app's /me. While the app's root is unclaimed it
+claims it (bin/rails partitia:iam:bootstrap's link token). Row login" \
+  --opt "--host HOST: Where --login signs in (default the --url host); a tenant's, e.g.
+acme.localhost, in a multi-tenant app" \
   --arg "[app]"
 cli_cmd path "Print an app's dir; without one, the other end of an engine and its dummy
 (the dummy from anywhere in the engine, the engine from anywhere in the dummy)" \
@@ -105,13 +110,17 @@ partitia.local.env; the environment wins):
                       (default ~/.local/share/partitia/apps)
   PARTITIA_BIND       The address the server binds (default 0.0.0.0)
   PARTITIA_PORT       The first port the server tries (default 3000); services
-                      registers http://localhost:<it>/<cognito mount>/callback
+                      registers http://localhost:<it>/<cognito mount>/callback,
+                      and with tenanted http://<any subdomain>.localhost:<it>/...
   PARTITIA_SECRETS_STORE  Where services puts secrets: local (default;
                       config/partitia_<engine>.local.yml, gitignored) or fnox
                       (fnox set, in the app's fnox.toml)
   PARTITIA_FNOX_PROVIDER  The fnox provider for fnox (default: fnox's default)
   PARTITIA_SMOKE_TIMEOUT  Seconds smoke waits for an error in GlitchTip and a
                       trace in Tempo (default 120; Tempo takes about 30)
+  PARTITIA_LOGIN_USER  Who smoke --login signs in as (default akadmin)
+  PARTITIA_LOGIN_PASSWORD  Its password (default: authentik's bootstrap one,
+                      AUTHENTIK_BOOTSTRAP_PASSWORD, read through pcm exec)
 
 `server` runs under `fnox exec` when the app has a fnox.toml.
 EOF
@@ -538,6 +547,7 @@ if defined?(Partitia::Cognito::Config)
   c = Partitia::Cognito::Config.new
   puts ["pt:cognito", c.issuer.to_s, c.client_id.to_s].join("\t")
 end
+puts "pt:tenanted" if defined?(Partitia::Tenanted)
 '
 
 _svc_row() {
@@ -570,8 +580,17 @@ _cognito_mount() {
   echo "${m:-/auth}"
 }
 
+# Every tenant's callback (<subdomain>.localhost), as one regex redirect URI: dots escaped
+_svc_tenant_redirect_regex() {
+  local mount
+  mount="$(_cognito_mount)"
+  printf 'http://[a-z0-9-]+\\.localhost:%s%s/callback' "$PARTITIA_PORT" "${mount//./\\.}"
+}
+
 _svc_authentik() {
   local rc=0 args=("slug=$SVC_SLUG" "redirect=http://localhost:$PARTITIA_PORT$(_cognito_mount)/callback")
+  # Multi-tenant: the apex stays a strict redirect, the tenants' subdomains match the regex
+  [[ -z "$SVC_TENANTED" ]] || args+=("redirect_regex=$(_svc_tenant_redirect_regex)")
   if $SVC_DOWN; then
     _svc_pcm deprovision authentik "${args[@]}" || rc=$?
     if [[ $rc -eq 0 ]]; then _svc_row authentik deprovisioned "slug $SVC_SLUG"
@@ -742,13 +761,14 @@ cmd_services() {
 
   local probe tag a b c svc
   probe="$(_rails_in runner -e development "$SERVICES_PROBE")" || die "the app did not boot (bin/rails runner -e development)"
-  SVC_SLUG="" SVC_COGNITO_SET="" SVC_ISSUER="" SVC_CLIENT_ID=""
+  SVC_SLUG="" SVC_COGNITO_SET="" SVC_ISSUER="" SVC_CLIENT_ID="" SVC_TENANTED=""
   declare -gA SVC_GEM_DIR=() SVC_BY=()
   local -a order=()
   while IFS=$'\t' read -r tag a b c; do
     case "$tag" in
       pt:slug) SVC_SLUG="$a" ;;
       pt:cognito) SVC_COGNITO_SET=1 SVC_ISSUER="$a" SVC_CLIENT_ID="$b" ;;
+      pt:tenanted) SVC_TENANTED=1 ;;
       pt:engine)
         for svc in $b; do
           [[ -n "${SVC_BY[$svc]:-}" ]] || order+=("$svc")
@@ -786,6 +806,7 @@ if defined?(Partitia::Telemetry::Config)
   puts ["pt:errors", t.error_reporting? && defined?(Sentry) && Sentry.initialized? ? "on" : "off"].join("\t")
 end
 puts ["pt:cognito", Partitia::Cognito::Config.new.issuer.to_s].join("\t") if defined?(Partitia::Cognito::Config)
+puts "pt:tenanted" if defined?(Partitia::Tenanted)
 '
 
 # The forced error: through the Rails error reporter, as the app reports one (sentry-rails sends
@@ -803,6 +824,14 @@ _smoke_rails() {
   [[ ! -f fnox.toml ]] || ! command -v fnox >/dev/null 2>&1 || under=(fnox exec --)
   if [[ -x bin/rails ]]; then "${under[@]}" bin/rails runner -e development "$@"
   else "${under[@]}" rails runner -e development "$@"; fi
+}
+
+# bin/rails <task...> in development, as _smoke_rails boots it
+_smoke_bin_rails() {
+  local -a under=()
+  [[ ! -f fnox.toml ]] || ! command -v fnox >/dev/null 2>&1 || under=(fnox exec --)
+  if [[ -x bin/rails ]]; then RAILS_ENV=development "${under[@]}" bin/rails "$@"
+  else RAILS_ENV=development "${under[@]}" rails "$@"; fi
 }
 
 # Events in the app's GlitchTip project (org partitia, project <slug>, as services provisions it)
@@ -833,6 +862,123 @@ _smoke_tempo_trace() {
       t ? puts("#{t["traceID"]} #{t["rootTraceName"]}") : exit(1)' "$since"
 }
 
+# --- smoke --login: the OIDC code flow with a curl cookie jar, headless -----------------------------
+
+# curl in the jar; the URL is always last
+_login_curl() { curl -s --max-time 15 -c "$LOGIN_JAR" -b "$LOGIN_JAR" "$@"; }
+
+# "<status> <redirect>" of a GET
+_login_get() { _login_curl -o /dev/null -w '%{http_code} %{redirect_url}\n' "$1" || echo 000; }
+
+# An authentik flow page's executor API URL (/if/flow/<slug>/?<query> ->
+# /api/v3/flows/executor/<slug>/?query=<query, encoded>)
+_login_executor() {
+  ruby -ruri -e 'u = URI(ARGV[0]); slug = u.path[%r{/if/flow/([^/]+)/}, 1] or exit 1
+    print "#{u.scheme}://#{u.host}:#{u.port}/api/v3/flows/executor/#{slug}/?query=#{URI.encode_www_form_component(u.query.to_s)}"' "$1"
+}
+
+# A flow executor answer: "<component>US<to>US<errors>" (US: \x1f, so an empty field stays one)
+_login_challenge() {
+  ruby -rjson -e 'j = JSON.parse($stdin.read) rescue exit(1)
+    puts [j["component"], j["to"], (j["response_errors"] || {}).keys.join(",")].join("\x1f")'
+}
+
+# Sign in on $1 (a base URL) as $LOGIN_USER with $LOGIN_PASSWORD, after the app gave a link
+# token in $2 (or none). Prints the row's detail; returns 1 on failure. Never prints a URL's query
+# (state, nonce, code, the token) or the password.
+_smoke_login_flow() {
+  local base="$1" token="$2" mount code loc idp ex component to errs next i
+  mount="$(_cognito_mount)"
+  read -r code loc < <(_login_get "$base$mount/login${token:+?link_token=$token}")
+  [[ "$code" == 302 ]] || { echo "$mount/login answered $code, not a 302 to the IdP"; return 1; }
+  idp="$(sed -nE 's|^(https?://[^/]+).*|\1|p' <<< "$loc")"
+  read -r code loc < <(_login_get "$loc")
+  ex="$(_login_executor "$loc" 2>/dev/null)" || { echo "the IdP answered $code ${loc%%\?*}, not an authentik flow"; return 1; }
+  IFS=$'\x1f' read -r component _ _ < <(_login_curl "$ex" | _login_challenge)
+  [[ "$component" == ak-stage-identification ]] || { echo "the flow asked for ${component:-nothing}, not identification"; return 1; }
+  IFS=$'\x1f' read -r component _ errs < <(ruby -rjson -e 'print({ component: "ak-stage-identification", uid_field: ARGV[0] }.to_json)' "$LOGIN_USER" |
+    _login_curl -L -H 'Content-Type: application/json' --data-binary @- "$ex" | _login_challenge)
+  [[ "$component" == ak-stage-password ]] || { echo "authentik did not take user $LOGIN_USER (${errs:-$component})"; return 1; }
+  # The password goes in on stdin, never in an argument
+  IFS=$'\x1f' read -r component to errs < <(LOGIN_PASSWORD="$LOGIN_PASSWORD" ruby -rjson -e 'print({ component: "ak-stage-password", password: ENV.fetch("LOGIN_PASSWORD") }.to_json)' |
+    _login_curl -L -H 'Content-Type: application/json' --data-binary @- "$ex" | _login_challenge)
+  [[ "$component" == xak-flow-redirect ]] || { echo "authentik refused $LOGIN_USER's password (${errs:-$component})"; return 1; }
+
+  # Back at the authorize endpoint, signed in to authentik: through the consent flow (implicit) to
+  # the app's callback
+  next="$to"
+  [[ "$next" == http* ]] || next="$idp$next"
+  for i in 1 2 3 4 5; do
+    [[ "$next" == "$base$mount/callback"* ]] && break
+    read -r code loc < <(_login_get "$next")
+    if ex="$(_login_executor "$loc" 2>/dev/null)"; then
+      IFS=$'\x1f' read -r component to _ < <(_login_curl "$ex" | _login_challenge)
+      [[ "$component" == xak-flow-redirect ]] || { echo "authentik's consent flow asked for ${component:-nothing}"; return 1; }
+      next="$to"
+      [[ "$next" == http* ]] || next="$idp$next"
+    elif [[ "$code" == 302 ]]; then
+      next="$loc"
+    else
+      echo "authentik answered $code at ${next%%\?*}, not a redirect to $base$mount/callback (pt services; the redirect URIs)"
+      return 1
+    fi
+  done
+  [[ "$next" == "$base$mount/callback"* ]] || { echo "authentik did not come back to $base$mount/callback"; return 1; }
+
+  read -r code loc < <(_login_get "$next")
+  [[ "$code" == 302 ]] || { echo "$mount/callback answered $code (log/development.log)"; return 1; }
+  [[ "$loc" == "$base/me" ]] || { echo "$mount/callback sent us to ${loc:-nowhere}, not /me: the sign-in was refused (log/development.log)"; return 1; }
+  code="$(_login_curl -o "$LOGIN_JAR.me" -w '%{http_code}' "$base/me" || echo 000)"
+  [[ "$code" == 200 ]] || { echo "/me answered $code after the callback"; return 1; }
+  LOGIN_WHO="$(sed -nE 's|.*<dd id="principal">(.*)</dd>.*|\1|p' "$LOGIN_JAR.me" | head -n 1)"
+  LOGIN_DB="$(sed -nE 's|.*<dd id="database">(.*)</dd>.*|\1|p' "$LOGIN_JAR.me" | head -n 1)"
+  [[ -n "$LOGIN_WHO" ]] || { echo "/me shows no principal"; return 1; }
+}
+
+# The login row: the root's state (and token) from the app, the password from authentik, the flow
+_smoke_login() {
+  local url="$1" host="${CLI_OPT[host]:-}" base tenant="" out root="" token="" detail
+  base="$url"
+  if [[ -n "$host" ]]; then
+    [[ "$host" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || anfs_fail "$CLI_EX_USAGE" "not a host: $host"
+    base="$(sed -E "s|^(https?://)[^:/]+|\1$host|" <<< "$url")"
+  fi
+  if $SMOKE_TENANTED; then
+    host="$(sed -E 's|^https?://([^:/]+).*|\1|' <<< "$base")"
+    tenant="${host%%.*}"
+    if [[ "$host" != *.* ]]; then
+      _smoke_row login fail "a multi-tenant app signs in on a tenant: --host <subdomain>.localhost"
+      return 0
+    fi
+  fi
+
+  out="$(_smoke_bin_rails partitia:iam:bootstrap ${tenant:+TENANT=$tenant} 2>/dev/null)" ||
+    { _smoke_row login fail "bin/rails partitia:iam:bootstrap${tenant:+ TENANT=$tenant} failed (partitia-iam with the task?)"; return 0; }
+  root="$(sed -n 's/^ROOT=//p' <<< "$out" | sed -n '$p')"
+  token="$(sed -n 's/^LINK_TOKEN=//p' <<< "$out" | sed -n '$p')"
+  [[ "$root" == claimed || ( "$root" == unclaimed && -n "$token" ) ]] ||
+    { _smoke_row login fail "bin/rails partitia:iam:bootstrap printed no ROOT="; return 0; }
+
+  LOGIN_USER="${PARTITIA_LOGIN_USER:-akadmin}"
+  LOGIN_PASSWORD="${PARTITIA_LOGIN_PASSWORD:-}"
+  if [[ -z "$LOGIN_PASSWORD" ]]; then
+    LOGIN_PASSWORD="$(pcm exec -s server authentik -- printenv AUTHENTIK_BOOTSTRAP_PASSWORD 2>/dev/null)" ||
+      { _smoke_row login fail "no password: authentik is not running (pcm up authentik), or set PARTITIA_LOGIN_PASSWORD"; return 0; }
+  fi
+  LOGIN_JAR="$(mktemp)"
+  if detail="$(_smoke_login_flow "$base" "$token")"; then
+    LOGIN_WHO="$(sed -nE 's|.*<dd id="principal">(.*)</dd>.*|\1|p' "$LOGIN_JAR.me" | head -n 1)"
+    LOGIN_DB="$(sed -nE 's|.*<dd id="database">(.*)</dd>.*|\1|p' "$LOGIN_JAR.me" | head -n 1)"
+    detail="$LOGIN_USER signed in on $base: /me $LOGIN_WHO${LOGIN_DB:+ in $LOGIN_DB}"
+    [[ "$root" != unclaimed ]] || detail+="; claimed root with its bootstrap link token"
+    _smoke_row login ok "$detail"
+  else
+    _smoke_row login fail "$detail"
+  fi
+  rm -f "$LOGIN_JAR" "$LOGIN_JAR.me"
+  unset LOGIN_PASSWORD
+}
+
 cmd_smoke() {
   command -v pcm >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "pcm is not installed (ppm install pcm)"
   command -v curl >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "curl is not installed"
@@ -846,13 +992,14 @@ cmd_smoke() {
 
   local probe tag a issuer="" cognito=false errors=off since
   probe="$(_smoke_rails "$SMOKE_PROBE")" || die "the app did not boot (bin/rails runner -e development)"
-  SMOKE_SLUG="" SMOKE_SERVICE="" SMOKE_ROWS="" SMOKE_FAILED=0
+  SMOKE_SLUG="" SMOKE_SERVICE="" SMOKE_ROWS="" SMOKE_FAILED=0 SMOKE_TENANTED=false
   while IFS=$'\t' read -r tag a; do
     case "$tag" in
       pt:slug) SMOKE_SLUG="$a" ;;
       pt:service) SMOKE_SERVICE="$a" ;;
       pt:errors) errors="$a" ;;
       pt:cognito) cognito=true issuer="$a" ;;
+      pt:tenanted) SMOKE_TENANTED=true ;;
     esac
   done <<< "$probe"
   [[ "$SMOKE_SLUG" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "no usable slug for the app (got '$SMOKE_SLUG')"
@@ -883,6 +1030,12 @@ cmd_smoke() {
     fi
   else
     _smoke_row /auth/login skip "no partitia-cognito in the app"
+  fi
+
+  # A real sign-in, when asked for
+  if ${CLI_OPT[login]:-false}; then
+    if $cognito; then _smoke_login "$url"
+    else _smoke_row login fail "no partitia-cognito in the app"; fi
   fi
 
   # A forced error, counted in GlitchTip before and after. The async rows: status and detail,

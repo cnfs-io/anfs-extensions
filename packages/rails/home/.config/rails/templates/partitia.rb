@@ -14,7 +14,8 @@
 # database.yml is still stock), then db:prepare, then (with tenanted) db:seed provisions the
 # platform database and the demo tenants. The app records its recipe in ./partitia.yml, so
 # `pt template apply partitia` in it does the same again; the installers are idempotent, so a
-# second run changes nothing.
+# second run changes nothing. With iam and cognito it adds /me, the page a sign-in is checked on
+# (D6), and ends with how the first sign-in goes (root's bootstrap link token).
 
 # Guard check if this template was invoked by the main template or on CLI with -m
 unless defined?(tpl)
@@ -115,17 +116,74 @@ def partitia_seed_tenants
   RUBY
 end
 
+# The page a sign-in is checked on (ROADMAP D6): /me requires sign-in (to the IdP when signed
+# out) and shows who is signed in, from which database. cognito lands there after sign-in. Tiny ERB
+# on purpose: the app's UI is D7's (Phlex). App-owned, written once.
+def partitia_me_page
+  return unless (%w[iam cognito] - partitia_engines).empty?
+
+  unless File.exist?(File.join(destination_root, "app/controllers/me_controller.rb"))
+    create_file "app/controllers/me_controller.rb", <<~RUBY
+      # Who is signed in (pt new, ROADMAP D6): the page to check a sign-in on. The app's UI is D7's.
+      class MeController < ApplicationController
+        include Partitia::Iam::Authenticatable
+
+        def show
+          return redirect_to(partitia_cognito.login_path) unless current_user
+
+          # The database the principal was read from: the tenant's, with partitia-tenanted
+          @database = Partitia::Iam::Principal.connection_db_config.database
+        end
+      end
+    RUBY
+  end
+  unless File.exist?(File.join(destination_root, "app/views/me/show.html.erb"))
+    create_file "app/views/me/show.html.erb", <<~ERB
+      <h1>Signed in</h1>
+      <dl>
+        <dt>Name</dt><dd id="name"><%= current_user.name %></dd>
+        <dt>Email</dt><dd id="email"><%= current_user.email %></dd>
+        <dt>Principal</dt><dd id="principal"><%= current_user.to_urn %><%= " (root)" if current_user.root? %></dd>
+        <dt>Database</dt><dd id="database"><%= @database %></dd>
+      </dl>
+      <%= button_to "Sign out", partitia_cognito.logout_path, method: :delete %>
+    ERB
+  end
+  routes = File.read(File.join(destination_root, "config/routes.rb"))
+  route %(get "me", to: "me#show") unless routes.match?(/["']me#show["']/)
+  # Land on it after signing in (the installer leaves this line commented, defaulting to "/")
+  gsub_file "config/initializers/partitia_cognito.rb",
+            /^# Partitia::Cognito.after_sign_in_path  = "\/"$/,
+            %(Partitia::Cognito.after_sign_in_path  = "/me" # pt new: the sign-in check page)
+end
+
+# What the first sign-in needs (cognito fails closed: root claims itself with its link token)
+def partitia_first_sign_in_note
+  return unless (%w[iam cognito] - partitia_engines).empty?
+
+  tenant = partitia_engines.include?("tenanted") ? " TENANT=#{partitia_tenants.first || '<subdomain>'}" : ""
+  host = partitia_engines.include?("tenanted") ? "#{partitia_tenants.first || '<subdomain>'}.localhost" : "localhost"
+  say ""
+  say "First sign-in (root claims itself; cognito's policy is invite-only):", :green
+  say "  pt services && pt server"
+  say "  bin/rails partitia:iam:bootstrap#{tenant}   # prints LINK_TOKEN=<token>, single use"
+  say "  open http://#{host}:3000/auth/login?link_token=<token>, sign in to Authentik; you land on /me"
+  say "  pt smoke --login#{tenant.empty? ? '' : " --host #{host}"} does the same headless, as Authentik's akadmin"
+end
+
 def partitia_install
   (partitia_known_engines - %w[dev]).each do |engine|
     next unless partitia_engines.include?(engine)
 
     rails_command "generate partitia:#{engine}:install", abort_on_failure: true
   end
+  partitia_me_page
   rails_command "db:prepare", abort_on_failure: true
-  return unless partitia_engines.include?("tenanted") && partitia_tenants.any?
-
-  partitia_seed_tenants
-  rails_command "db:seed", abort_on_failure: true
+  if partitia_engines.include?("tenanted") && partitia_tenants.any?
+    partitia_seed_tenants
+    rails_command "db:seed", abort_on_failure: true
+  end
+  partitia_first_sign_in_note
 end
 
 # Read now: other templates' after_bundle blocks change tpl before this one's runs
