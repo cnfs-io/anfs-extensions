@@ -10,6 +10,7 @@
 #       tenancy: multi                                     # optional: single or multi
 #       tenants: [acme]                                    # demo tenants (with tenanted)
 #       layout: erb                                        # with ui: phlex (default) or erb
+#       seeds: chat-seeds.rb                               # demo data: a Ruby file beside the recipe
 #
 # The recipe names the engines asked for, by short name (iam, okf) or gem name (appwork-okf);
 # partitia's and appwork's alike. The engine catalog (catalog.rb beside these templates: each
@@ -25,7 +26,10 @@
 # D9) it adds the app's Tailwind (tailwindcss-rails) before the installers, then writes the app's
 # layout on partitia-ui's shell (a Phlex layout; `layout: erb` keeps Rails' ERB layout and renders
 # the shell in its body), wires the shell's seams to iam and cognito, makes /me a Phlex view, and
-# (with tenanted) opens the tenant console in development to this machine.
+# (with tenanted) opens the tenant console in development to this machine. With iam, the app's
+# ApplicationController resolves the signed-in principal on every request (the shell's user menu
+# and engines' screens read it); with appwork-chatter too, chatter's seams are wired to it. A
+# recipe's `seeds:` file is copied to db/seeds/ and loaded by db/seeds.rb, and db:seed runs.
 
 # Guard check if this template was invoked by the main template or on CLI with -m
 unless defined?(tpl)
@@ -107,6 +111,7 @@ def partitia_record_recipe
   section["tenancy"] = partitia_tenancy if partitia_tenancy
   section["tenants"] = partitia_tenants unless partitia_tenants.empty?
   section["layout"] = partitia_layout_kind if tpl.config[:layout]
+  section["seeds"] = partitia_seeds if partitia_seeds
   doc = { "recipe" => recipe, "templates" => { "partitia" => section } }.compact
   create_file "partitia.yml", <<~YAML
     # The recipe this app was made from (cnfs new). The Rails templates in ~/.config/rails read
@@ -149,6 +154,44 @@ def partitia_seed_tenants
       end
     end
   RUBY
+end
+
+# The recipe's demo data (templates.partitia.seeds: a Ruby file beside the recipe), as the app's
+# db/seeds/<file>, loaded by db/seeds.rb. Written once (the app's afterwards: a later apply keeps
+# it); it must be idempotent, since db:seed runs on every apply.
+def partitia_seeds
+  return @partitia_seeds if defined?(@partitia_seeds)
+
+  @partitia_seeds = tpl.config[:seeds]&.to_s
+end
+
+PARTITIA_SEEDS_MARKER = "# partitia: the recipe's demo data"
+
+def partitia_seed_recipe
+  return unless partitia_seeds
+
+  name = File.basename(partitia_seeds)
+  rel = "db/seeds/#{name}"
+  if File.exist?(File.join(destination_root, rel))
+    say_status :identical, "#{rel} (kept: the app's)", :blue
+  else
+    source = [recipe_file&.dirname, init_path].compact.map { |dir| dir.join(partitia_seeds) }.find(&:exist?)
+    return say_status(:missing, "seeds: #{partitia_seeds} is not beside the recipe", :yellow) unless source
+
+    create_file rel, source.read
+  end
+  seeds = File.join(destination_root, "db/seeds.rb")
+  line = %(load Rails.root.join("#{rel}").to_s)
+  return if File.exist?(seeds) && File.read(seeds).include?(line)
+
+  append_to_file "db/seeds.rb", "\n#{PARTITIA_SEEDS_MARKER} (#{rel}; idempotent)\n#{line}\n"
+end
+
+# db:seed when this template put something in db/seeds.rb (the platform database and demo
+# tenants, the recipe's demo data)
+def partitia_seeded?
+  seeds = File.join(destination_root, "db/seeds.rb")
+  File.exist?(seeds) && File.read(seeds).match?(/^# partitia: /)
 end
 
 # The page a sign-in is checked on (ROADMAP D6): /me requires sign-in (to the IdP when signed
@@ -546,6 +589,50 @@ def partitia_ui_wiring
   RUBY
 end
 
+# With iam, every request knows who is signed in (Partitia::Iam::Current.user): the shell's user
+# menu and engines' screens (chatter's participant) read it on any page, not only /me. An
+# anonymous request does no query. With tenanted it goes after TenantResolution, whose filter
+# must select the tenant's database first.
+def partitia_authenticatable
+  return unless partitia_has?("iam")
+
+  controller = "app/controllers/application_controller.rb"
+  return say_status(:identical, "#{controller} (Partitia::Iam::Authenticatable)", :blue) if
+    File.read(File.join(destination_root, controller)).include?("Partitia::Iam::Authenticatable")
+
+  line = "  # Who is signed in, on every request (cnfs new): Partitia::Iam::Current.user, current_user\n" \
+         "  include Partitia::Iam::Authenticatable\n\n"
+  # After the tenant is resolved (the principal is in the tenant's database): its filter first
+  tenancy = /^\s*include Partitia::Tenanted::TenantResolution\n/
+  if File.read(File.join(destination_root, controller)).match?(tenancy)
+    insert_into_file controller, line, after: tenancy
+  else
+    inject_into_class controller, "ApplicationController", line
+  end
+end
+
+PARTITIA_CHATTER_WIRING_MARKER = "# cnfs new: chatter wired to partitia-iam"
+
+# appwork-chatter's seams (config/initializers/appwork_chatter.rb, its installer's) wired to the
+# signed-in principal: principals chat, any human principal is someone to message, and a
+# signed-out visitor signs in through cognito
+def partitia_chatter_wiring
+  return unless partitia_has?("appwork-chatter", "iam")
+
+  initializer = "config/initializers/appwork_chatter.rb"
+  return if File.read(File.join(destination_root, initializer)).include?(PARTITIA_CHATTER_WIRING_MARKER)
+
+  sign_in = partitia_has?("cognito") ? "->(controller) { controller.partitia_cognito.login_path }" : "nil"
+  append_to_file initializer, <<~RUBY
+
+    #{PARTITIA_CHATTER_WIRING_MARKER} (the app's: edit freely)
+    Rails.application.config.to_prepare { Partitia::Iam::Principal.include Appwork::Chatter::Participant }
+    Appwork::Chatter.current_participant    = ->(_controller) { Partitia::Iam::Current.user }
+    Appwork::Chatter.participant_candidates = -> { Partitia::Iam::HumanPrincipal.order(:name).to_a }
+    Appwork::Chatter.sign_in_path           = #{sign_in}
+  RUBY
+end
+
 PARTITIA_CONSOLE_GUARD_MARKER = "# cnfs new: the platform console in development"
 
 # The tenant console's guard denies until the app decides (partitia-tenanted). The platform has
@@ -591,13 +678,14 @@ def partitia_install
     rails_command "generate #{installer}", abort_on_failure: true
   end
   partitia_me_page
+  partitia_authenticatable
   partitia_ui_wiring
+  partitia_chatter_wiring
   partitia_console_guard
   rails_command "db:prepare", abort_on_failure: true
-  if partitia_has?("tenanted") && partitia_tenants.any?
-    partitia_seed_tenants
-    rails_command "db:seed", abort_on_failure: true
-  end
+  partitia_seed_tenants if partitia_has?("tenanted") && partitia_tenants.any?
+  partitia_seed_recipe
+  rails_command "db:seed", abort_on_failure: true if partitia_seeded?
   partitia_first_sign_in_note
 end
 
@@ -614,6 +702,7 @@ partitia_engines
 partitia_tenancy
 partitia_tenants
 partitia_layout_kind
+partitia_seeds
 
 if partitia_engines.empty?
   say "partitia: the recipe selects no engines (templates.partitia.engines)", :yellow
