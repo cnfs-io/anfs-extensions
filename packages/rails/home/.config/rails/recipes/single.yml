@@ -1,9 +1,10 @@
 ---
-# cnfs new single <name>: a single-tenant app on the partitia engines (ROADMAP D5). Merged over
-# partitia.yml; a <name>.yml beside the app is merged over this.
+# cnfs new single <name>: a single-tenant app on the partitia engines (ROADMAP D5), with
+# partitia-ui's shell as its layout (D9; `layout: erb` under partitia: for an ERB layout rendering
+# it). Merged over partitia.yml; a <name>.yml beside the app is merged over this.
 templates:
   partitia:
-    engines: [support, dev, telemetry, iam, cognito]
+    engines: [support, dev, telemetry, iam, cognito, ui]
   # Every gem the dev template would ask about is answered, so rails new asks nothing
   dev:
     gems:
@@ -15,5 +16,3 @@ templates:
         install: :required
       rspec-rails:
         install: :required
-  # The UI (Phlex, RubyUI) is D9
-  ui: false

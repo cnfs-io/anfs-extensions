@@ -497,11 +497,11 @@ _check_gem() {
     else
       _check fail "§5 install generator" "no lib/generators/$prefix/$name/install/install_generator.rb"
     fi
-    # Screens: partitia's ui gems and appwork's engines have them (ADR 0008 §3); ERB until D9
+    # Screens: partitia's ui gems and appwork's engines have them (ADR 0008 §3), in Phlex
     if ! _check_core "$prefix" "$name"; then
       f="$(find "$dir/app/views" -name '*.erb' ! -path '*/layouts/*' 2>/dev/null | head -n 1 || true)"
       if [[ -n "$f" ]]; then
-        _check warn "§8 views" "ERB views (${f#"$dir/"}…): Phlex once ui's installer exists (D9)"
+        _check warn "§8 views" "ERB views (${f#"$dir/"}…): screens are Phlex (ADR 0008; partitia-ui's README)"
       else
         _check ok "§8 views"
       fi
@@ -1126,12 +1126,12 @@ _smoke_login_flow() {
   [[ "$loc" == "$base/me" ]] || { echo "$mount/callback sent us to ${loc:-nowhere}, not /me: the sign-in was refused (log/development.log)"; return 1; }
   code="$(_login_curl -o "$LOGIN_JAR.me" -w '%{http_code}' "$base/me" || echo 000)"
   [[ "$code" == 200 ]] || { echo "/me answered $code after the callback"; return 1; }
-  LOGIN_WHO="$(sed -nE 's|.*<dd id="principal">(.*)</dd>.*|\1|p' "$LOGIN_JAR.me" | head -n 1)"
-  LOGIN_DB="$(sed -nE 's|.*<dd id="database">(.*)</dd>.*|\1|p' "$LOGIN_JAR.me" | head -n 1)"
+  LOGIN_WHO="$(sed -nE 's|.*<dd id="principal"[^>]*>([^<]*)<.*|\1|p' "$LOGIN_JAR.me" | head -n 1)"
+  LOGIN_DB="$(sed -nE 's|.*<dd id="database"[^>]*>([^<]*)<.*|\1|p' "$LOGIN_JAR.me" | head -n 1)"
   if [[ -z "$LOGIN_WHO" ]]; then
     # A refused sign-in lands on /me too (cognito's after_failure_path), with the reason
     local alert
-    alert="$(sed -nE 's|.*<p id="alert">(.*)</p>.*|\1|p' "$LOGIN_JAR.me" | head -n 1)"
+    alert="$(sed -nE 's|.*id="alert"[^>]*>([^<]*)<.*|\1|p' "$LOGIN_JAR.me" | head -n 1)"
     if [[ -n "$alert" ]]; then echo "the sign-in was refused: $alert (log/development.log)"
     else echo "/me shows no principal"; fi
     return 1
@@ -1177,8 +1177,8 @@ _smoke_login() {
   fi
   LOGIN_JAR="$(mktemp)"
   if detail="$(_smoke_login_flow "$base" "$token")"; then
-    LOGIN_WHO="$(sed -nE 's|.*<dd id="principal">(.*)</dd>.*|\1|p' "$LOGIN_JAR.me" | head -n 1)"
-    LOGIN_DB="$(sed -nE 's|.*<dd id="database">(.*)</dd>.*|\1|p' "$LOGIN_JAR.me" | head -n 1)"
+    LOGIN_WHO="$(sed -nE 's|.*<dd id="principal"[^>]*>([^<]*)<.*|\1|p' "$LOGIN_JAR.me" | head -n 1)"
+    LOGIN_DB="$(sed -nE 's|.*<dd id="database"[^>]*>([^<]*)<.*|\1|p' "$LOGIN_JAR.me" | head -n 1)"
     detail="$LOGIN_USER signed in on $base: /me $LOGIN_WHO${LOGIN_DB:+ in $LOGIN_DB}"
     [[ "$root" != unclaimed ]] || detail+="; claimed root with its bootstrap link token"
     _smoke_row login ok "$detail"

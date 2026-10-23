@@ -9,6 +9,7 @@
 #       engines: [support, dev, telemetry, iam, cognito]   # + tenanted for multi
 #       tenancy: multi                                     # optional: single or multi
 #       tenants: [acme]                                    # demo tenants (with tenanted)
+#       layout: erb                                        # with ui: phlex (default) or erb
 #
 # The recipe names the engines asked for, by short name (iam, okf) or gem name (appwork-okf);
 # partitia's and appwork's alike. The engine catalog (catalog.rb beside these templates: each
@@ -20,7 +21,11 @@
 # tenants. The app records its recipe in ./partitia.yml, so
 # `cnfs template apply partitia` in it does the same again; the installers are idempotent, so a
 # second run changes nothing. With iam and cognito it adds /me, the page a sign-in is checked on
-# (D6), and ends with how the first sign-in goes (root's bootstrap link token).
+# (D6), and ends with how the first sign-in goes (root's bootstrap link token). With ui (partitia-ui,
+# D9) it adds the app's Tailwind (tailwindcss-rails) before the installers, then writes the app's
+# layout on partitia-ui's shell (a Phlex layout; `layout: erb` keeps Rails' ERB layout and renders
+# the shell in its body), wires the shell's seams to iam and cognito, makes /me a Phlex view, and
+# (with tenanted) opens the tenant console in development to this machine.
 
 # Guard check if this template was invoked by the main template or on CLI with -m
 unless defined?(tpl)
@@ -101,6 +106,7 @@ def partitia_record_recipe
   section = { "engines" => partitia_engines }
   section["tenancy"] = partitia_tenancy if partitia_tenancy
   section["tenants"] = partitia_tenants unless partitia_tenants.empty?
+  section["layout"] = partitia_layout_kind if tpl.config[:layout]
   doc = { "recipe" => recipe, "templates" => { "partitia" => section } }.compact
   create_file "partitia.yml", <<~YAML
     # The recipe this app was made from (cnfs new). The Rails templates in ~/.config/rails read
@@ -146,11 +152,12 @@ def partitia_seed_tenants
 end
 
 # The page a sign-in is checked on (ROADMAP D6): /me requires sign-in (to the IdP when signed
-# out) and shows who is signed in, from which database. cognito lands there after sign-in, and
-# after a failed one (after_failure_path), whose reason it shows from the flash. Tiny ERB on
-# purpose: the app's UI is partitia-ui's (D9). App-owned: written once, and replaced later only
-# while it is still a version this template wrote (PARTITIA_ME_STOCK), so a second apply changes
-# nothing and an app's own edits are kept.
+# out) and shows who is signed in, from which database. cognito lands there after sign-in, after
+# a failed one (after_failure_path, the reason in the flash) and after signing out (its notice).
+# With partitia-ui (D9) it is a Phlex view in the shell (the layout renders the flash); without,
+# tiny ERB. App-owned: written once, and replaced later only while it is still a version this
+# template wrote (PARTITIA_ME_STOCK), so a second apply changes nothing and an app's own edits
+# are kept.
 PARTITIA_ME_CONTROLLER = <<~RUBY
   # Who is signed in (cnfs new, ROADMAP D6): the page to check a sign-in on. The app's UI is
   # partitia-ui's (D9).
@@ -186,9 +193,84 @@ PARTITIA_ME_VIEW = <<~ERB
   <% end %>
 ERB
 
+# With partitia-ui: the same page as a Phlex view, rendered in the app's layout (the shell)
+PARTITIA_ME_CONTROLLER_PHLEX = <<~RUBY
+  # Who is signed in (cnfs new, ROADMAP D6): the page to check a sign-in on, in partitia-ui's
+  # shell. Signed in: the principal, its URN and the database it was read from. Not signed in:
+  # after a failed sign-in (cognito's after_failure_path, the reason in flash[:alert]) or after
+  # signing out (cognito's flash[:notice]); anyone else is sent to sign in.
+  class MeController < ApplicationController
+    include Partitia::Iam::Authenticatable
+
+    def show
+      return redirect_to(partitia_cognito.login_path) unless current_user || flash[:alert] || flash[:notice]
+
+      # The database the principal was read from: the tenant's, with partitia-tenanted
+      database = Partitia::Iam::Principal.connection_db_config.database if current_user
+      render Views::Me::Show.new(user: current_user, database: database, signed_out: flash[:notice].present?)
+    end
+  end
+RUBY
+
+PARTITIA_ME_VIEW_PHLEX = <<~RUBY
+  # /me (cnfs new): who is signed in. It renders in the app's layout, partitia-ui's shell, which
+  # shows the flash (a failed sign-in's reason as #alert, the sign-out notice as #notice).
+  # Signing out is the shell's (the user menu). cnfs smoke --login reads #principal and
+  # #database. The app's: edit freely.
+  class Views::Me::Show < Views::Base
+    def initialize(user:, database: nil, signed_out: false)
+      @user = user
+      @database = database
+      @signed_out = signed_out
+    end
+
+    def view_template
+      @user ? signed_in : not_signed_in
+    end
+
+    private
+
+    def signed_in
+      Card(class: "max-w-2xl") do
+        CardHeader do
+          CardTitle { "Signed in" }
+          CardDescription { "The principal this session resolved to, and the database it was read from." }
+        end
+        CardContent do
+          dl(class: "grid grid-cols-1 gap-x-6 gap-y-3 text-sm sm:grid-cols-[7rem_1fr]") do
+            field("Name", "name") { @user.name }
+            field("Email", "email") { @user.email }
+            field("Principal", "principal") { "\#{@user.to_urn}\#{" (root)" if @user.root?}" }
+            field("Database", "database") { @database }
+          end
+        end
+      end
+    end
+
+    def not_signed_in
+      Card(class: "max-w-md") do
+        CardHeader do
+          CardTitle { @signed_out ? "Signed out" : "Not signed in" }
+          CardDescription do
+            @signed_out ? "This session is closed. The identity provider may still remember you." : "Sign in to see who you are here."
+          end
+        end
+        CardFooter do
+          Link(href: partitia_cognito.login_path, variant: :primary, data: { turbo: "false" }) { "Sign in" }
+        end
+      end
+    end
+
+    def field(label, id, &value)
+      dt(class: "font-medium text-muted-foreground") { label }
+      dd(id: id, class: "break-all font-mono text-xs leading-5", &value)
+    end
+  end
+RUBY
+
 # What earlier versions of this template wrote, which it may replace
 PARTITIA_ME_STOCK = {
-  "app/controllers/me_controller.rb" => [<<~RUBY],
+  "app/controllers/me_controller.rb" => [<<~RUBY, PARTITIA_ME_CONTROLLER],
     # Who is signed in (cnfs new, ROADMAP D6): the page to check a sign-in on. The app's UI is D7's.
     class MeController < ApplicationController
       include Partitia::Iam::Authenticatable
@@ -201,7 +283,7 @@ PARTITIA_ME_STOCK = {
       end
     end
   RUBY
-  "app/views/me/show.html.erb" => [<<~ERB]
+  "app/views/me/show.html.erb" => [<<~ERB, PARTITIA_ME_VIEW]
     <h1>Signed in</h1>
     <dl>
       <dt>Name</dt><dd id="name"><%= current_user.name %></dd>
@@ -212,6 +294,12 @@ PARTITIA_ME_STOCK = {
     <%= button_to "Sign out", partitia_cognito.logout_path, method: :delete %>
   ERB
 }.freeze
+
+# Whether a file is absent or still one this template wrote (so it may write its current version)
+def partitia_stock?(rel)
+  path = File.join(destination_root, rel)
+  !File.exist?(path) || PARTITIA_ME_STOCK.fetch(rel, []).include?(File.read(path))
+end
 
 # Write an app-owned file once; replace it only while it is what an earlier version wrote
 def partitia_app_file(rel, content)
@@ -231,12 +319,23 @@ end
 def partitia_me_page
   return unless partitia_has?("iam", "cognito")
 
-  partitia_app_file "app/controllers/me_controller.rb", PARTITIA_ME_CONTROLLER
-  partitia_app_file "app/views/me/show.html.erb", PARTITIA_ME_VIEW
+  # Phlex when the app has partitia-ui and its /me is still ours (or Phlex already); an app that
+  # made the ERB page its own keeps it
+  if partitia_has?("ui") && partitia_stock?("app/views/me/show.html.erb") &&
+     (partitia_stock?("app/controllers/me_controller.rb") || File.exist?(File.join(destination_root, "app/views/me/show.rb")))
+    partitia_app_file "app/controllers/me_controller.rb", PARTITIA_ME_CONTROLLER_PHLEX
+    partitia_app_file "app/views/me/show.rb", PARTITIA_ME_VIEW_PHLEX
+    remove_file "app/views/me/show.html.erb" if File.exist?(File.join(destination_root, "app/views/me/show.html.erb"))
+  else
+    # Without partitia-ui, or the ERB page is the app's own now: keep it ERB
+    say_status :keep, "app/views/me/show.html.erb (yours: /me stays ERB)", :yellow if partitia_has?("ui")
+    partitia_app_file "app/controllers/me_controller.rb", PARTITIA_ME_CONTROLLER
+    partitia_app_file "app/views/me/show.html.erb", PARTITIA_ME_VIEW
+  end
   routes = File.read(File.join(destination_root, "config/routes.rb"))
   route %(get "me", to: "me#show") unless routes.match?(/["']me#show["']/)
-  # Land on it after signing in, and after a failed sign-in with its reason (the installer leaves
-  # these lines commented, defaulting to "/", where nothing shows the flash)
+  # Land on it after signing in, after a failed sign-in (its reason) and after signing out (the
+  # installer leaves these lines commented, defaulting to "/", where nothing shows the flash)
   initializer = "config/initializers/partitia_cognito.rb"
   gsub_file initializer,
             /^# Partitia::Cognito.after_sign_in_path  = "\/"$/,
@@ -244,6 +343,9 @@ def partitia_me_page
   gsub_file initializer,
             /^# Partitia::Cognito.after_failure_path  = "\/"$/,
             %(Partitia::Cognito.after_failure_path  = "/me" # cnfs new: shows why a sign-in failed)
+  gsub_file initializer,
+            /^# Partitia::Cognito.after_sign_out_path = "\/"$/,
+            %(Partitia::Cognito.after_sign_out_path = "/me" # cnfs new: shows "Signed out")
   # An initializer from before cognito had the slot has no commented line for it
   return if File.read(File.join(destination_root, initializer)).match?(/^Partitia::Cognito.after_failure_path/)
 
@@ -251,6 +353,218 @@ def partitia_me_page
 
     # cnfs new: a failed sign-in lands on /me, which shows its reason (the flash)
     Partitia::Cognito.after_failure_path  = "/me"
+  RUBY
+end
+
+# --- partitia-ui (D9): the app's Tailwind, its layout on the shell, the shell's wiring ---------
+
+def partitia_app_title = File.basename(destination_root).tr("_-", "  ").split.map(&:capitalize).join(" ")
+
+def partitia_layout_kind
+  @partitia_layout_kind ||= (tpl.config[:layout] || "phlex").to_s.tap do |kind|
+    raise Thor::Error, "partitia: layout: #{kind}? (phlex or erb)" unless %w[phlex erb].include?(kind)
+  end
+end
+
+# The app owns its Tailwind (tailwindcss-rails, as `rails new --css tailwind` would add it);
+# partitia:ui:install then adds partitia-ui's sources and the design tokens to it
+def partitia_tailwind_gem
+  return unless partitia_has?("ui") && !partitia_gem_in_gemfile?("tailwindcss-rails")
+
+  append_to_file "Gemfile", <<~RUBY
+
+    # The app's Tailwind (partitia-ui's screens are styled with it; cnfs new)
+    gem "tailwindcss-rails"
+  RUBY
+end
+
+def partitia_tailwind_install
+  return unless partitia_has?("ui")
+
+  rails_command "tailwindcss:install", abort_on_failure: true unless File.exist?(File.join(destination_root, "app/assets/tailwind/application.css"))
+  # cnfs server runs bin/dev without a TTY (scripts, agents): the watcher must not exit with stdin
+  procfile = File.join(destination_root, "Procfile.dev")
+  gsub_file "Procfile.dev", /^css: bin\/rails tailwindcss:watch$/, "css: bin/rails tailwindcss:watch[always]" if File.exist?(procfile)
+end
+
+PARTITIA_LAYOUT_PHLEX = <<~'RUBY'
+  # The app's layout (cnfs new): its <head>, and partitia-ui's shell as the <body> (ADR 0008 §4):
+  # the top bar with the navigation registry's items and the user menu, the flash, the page.
+  # ApplicationController uses it (layout -> { Views::Layouts::Application }). The app's: change
+  # the brand or the head, pass the shell options, or replace it (partitia-ui's README).
+  class Views::Layouts::Application < Phlex::HTML
+    include Phlex::Rails::Layout
+    include Phlex::Rails::Helpers::ContentFor
+
+    BRAND = "%<brand>s"
+
+    def view_template
+      doctype
+      html do
+        head do
+          title { content_for(:title) || BRAND }
+          meta(name: "viewport", content: "width=device-width,initial-scale=1")
+          meta(name: "apple-mobile-web-app-capable", content: "yes")
+          meta(name: "application-name", content: BRAND)
+          meta(name: "mobile-web-app-capable", content: "yes")
+          csrf_meta_tags
+          csp_meta_tag
+          yield(:head)
+          link(rel: "icon", href: "/icon.png", type: "image/png")
+          link(rel: "icon", href: "/icon.svg", type: "image/svg+xml")
+          link(rel: "apple-touch-icon", href: "/icon.png")
+          stylesheet_link_tag :app, "data-turbo-track": "reload"
+          %<javascript>s
+        end
+        body do
+          render Partitia::Ui::Shell.new(brand: BRAND) { yield }
+        end
+      end
+    end
+  end
+RUBY
+
+PARTITIA_SHELL_ERB = <<~'ERB'.freeze
+  <body>
+    <%# partitia-ui's shell (cnfs new, ADR 0008 §4): the top bar, the flash, the page %>
+    <%= render Partitia::Ui::Shell.new(brand: "__BRAND__") do %>
+      <%= yield %>
+    <% end %>
+  </body>
+ERB
+
+# The <body> of Rails' stock layout, and tailwindcss:install's version of it
+PARTITIA_STOCK_BODIES = [
+  %r{<body>\n\s*<%= yield %>\n\s*</body>},
+  %r{<body>\n\s*<main class="container mx-auto mt-28 px-5 flex">\n\s*<%= yield %>\n\s*</main>\n\s*</body>}
+].freeze
+
+# Rails' stock application.html.erb, as rails new, importmap:install and tailwindcss:install
+# leave it: what may be removed once the Phlex layout replaces it
+def partitia_stock_erb_layout?(erb)
+  normalized = erb.gsub(/content_for\(:title\) \|\| "[^"]*"/, "")
+                  .gsub(/name="application-name" content="[^"]*"/, "")
+                  .lines.reject { |l| l.match?(/javascript_importmap_tags|javascript_include_tag|stylesheet_link_tag "tailwind"/) }
+                  .join.gsub(%r{<main class="container mx-auto mt-28 px-5 flex">\s*(<%= yield %>)\s*</main>}, '\1')
+                  .gsub(/\s+/, " ").strip
+  normalized == PARTITIA_STOCK_ERB_LAYOUT
+end
+
+PARTITIA_STOCK_ERB_LAYOUT = <<~ERB.gsub(/\s+/, " ").strip
+  <!DOCTYPE html> <html> <head> <title><%= %></title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="apple-mobile-web-app-capable" content="yes"> <meta >
+  <meta name="mobile-web-app-capable" content="yes"> <%= csrf_meta_tags %> <%= csp_meta_tag %>
+  <%= yield :head %>
+  <%# Enable PWA manifest for installable apps (make sure to enable in config/routes.rb too!) %>
+  <%#= tag.link rel: "manifest", href: pwa_manifest_path(format: :json) %>
+  <link rel="icon" href="/icon.png" type="image/png"> <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon.png">
+  <%# Includes all stylesheet files in app/assets/stylesheets %>
+  <%= stylesheet_link_tag :app, "data-turbo-track": "reload" %>
+  </head> <body> <%= yield %> </body> </html>
+ERB
+
+def partitia_javascript_tag
+  if File.exist?(File.join(destination_root, "config/importmap.rb"))
+    "javascript_importmap_tags"
+  elsif File.exist?(File.join(destination_root, "app/javascript/application.js"))
+    %(javascript_include_tag "application", "data-turbo-track": "reload", type: "module")
+  else
+    "# no JavaScript"
+  end
+end
+
+# The app's layout on the shell: Phlex (default) or ERB (recipe `layout: erb`)
+def partitia_layout
+  return unless partitia_has?("ui")
+
+  partitia_layout_kind == "erb" ? partitia_erb_layout : partitia_phlex_layout
+end
+
+def partitia_phlex_layout
+  rb = "app/views/layouts/application.rb"
+  erb = "app/views/layouts/application.html.erb"
+  erb_path = File.join(destination_root, erb)
+  if !File.exist?(File.join(destination_root, rb)) && File.exist?(erb_path) && !partitia_stock_erb_layout?(File.read(erb_path))
+    return say_status(:keep, "#{erb} (yours: render Partitia::Ui::Shell in it, partitia-ui's README)", :yellow)
+  end
+
+  unless File.exist?(File.join(destination_root, rb))
+    create_file rb, format(PARTITIA_LAYOUT_PHLEX, brand: partitia_app_title, javascript: partitia_javascript_tag)
+  end
+  remove_file erb if File.exist?(erb_path) && partitia_stock_erb_layout?(File.read(erb_path))
+
+  controller = "app/controllers/application_controller.rb"
+  if File.read(File.join(destination_root, controller)).match?(/^\s*layout\b/)
+    say_status :identical, "#{controller} (layout)", :blue
+  else
+    inject_into_class controller, "ApplicationController",
+                      "  # The app's layout (cnfs new): app/views/layouts/application.rb, partitia-ui's shell\n" \
+                      "  layout -> { Views::Layouts::Application }\n\n"
+  end
+end
+
+def partitia_erb_layout
+  erb = "app/views/layouts/application.html.erb"
+  path = File.join(destination_root, erb)
+  return say_status(:keep, "#{erb} missing: no layout to put the shell in", :yellow) unless File.exist?(path)
+
+  layout = File.read(path)
+  return say_status(:identical, "#{erb} (the shell)", :blue) if layout.include?("Partitia::Ui::Shell")
+
+  stock = PARTITIA_STOCK_BODIES.find { |body| layout.match?(body) }
+  return say_status(:keep, "#{erb} (yours: render Partitia::Ui::Shell in it, partitia-ui's README)", :yellow) unless stock
+
+  body = PARTITIA_SHELL_ERB.sub("__BRAND__", partitia_app_title).gsub(/^(?=.)/, "  ").strip
+  gsub_file erb, stock, body
+end
+
+PARTITIA_UI_WIRING_MARKER = "# cnfs new: the shell wired to partitia-iam and partitia-cognito"
+
+# The shell's seams (config/initializers/partitia_ui.rb, partitia:ui:install's) wired to iam and
+# cognito, and /me in the menu
+def partitia_ui_wiring
+  return unless partitia_has?("ui", "iam", "cognito")
+
+  initializer = "config/initializers/partitia_ui.rb"
+  return if File.read(File.join(destination_root, initializer)).include?(PARTITIA_UI_WIRING_MARKER)
+
+  sign_in = if partitia_has?("tenanted")
+              "->(view) { view.partitia_cognito.login_path unless Partitia::Ui.context.call(view) == :platform } # the apex has no sign-in"
+            else
+              "->(view) { view.partitia_cognito.login_path }"
+            end
+  append_to_file initializer, <<~RUBY
+
+    #{PARTITIA_UI_WIRING_MARKER} (the app's: edit freely)
+    Partitia::Ui.current_user  = ->(_view) { Partitia::Iam::Current.user }
+    Partitia::Ui.sign_in_path  = #{sign_in}
+    Partitia::Ui.sign_out_path = ->(view) { view.partitia_cognito.logout_path }
+    Partitia::Support.navigation.add(:main, :me, context: %i[default tenant], label: "navigation.me",
+                                     path: "/me", icon: "user", order: 90)
+  RUBY
+end
+
+PARTITIA_CONSOLE_GUARD_MARKER = "# cnfs new: the platform console in development"
+
+# The tenant console's guard denies until the app decides (partitia-tenanted). The platform has
+# no sign-in yet (a host entry point), so a demo opens it in development, from this machine only.
+def partitia_console_guard
+  return unless partitia_has?("ui", "tenanted")
+
+  initializer = "config/initializers/partitia_tenanted.rb"
+  return if File.read(File.join(destination_root, initializer)).include?(PARTITIA_CONSOLE_GUARD_MARKER)
+
+  append_to_file initializer, <<~RUBY
+
+    #{PARTITIA_CONSOLE_GUARD_MARKER} (/console/tenants) is open to requests from this
+    # machine only, so the demo can manage tenants before the platform has a sign-in. Everywhere
+    # else it keeps the default, deny. Replace it with a real check (a platform principal) before
+    # deploying.
+    Partitia::Tenanted.platform_console_guard = -> do
+      head :forbidden unless Rails.env.development? && request.local?
+    end
   RUBY
 end
 
@@ -270,10 +584,15 @@ end
 
 # Each engine's installer (<prefix>:<dir>:install), in the catalog's order; dev has none (Q1)
 def partitia_install
+  partitia_tailwind_install
+  # Before the installers, so partitia:ui:install finds the shell in it
+  partitia_layout
   partitia_resolution.installers.each do |installer|
     rails_command "generate #{installer}", abort_on_failure: true
   end
   partitia_me_page
+  partitia_ui_wiring
+  partitia_console_guard
   rails_command "db:prepare", abort_on_failure: true
   if partitia_has?("tenanted") && partitia_tenants.any?
     partitia_seed_tenants
@@ -294,6 +613,7 @@ end
 partitia_engines
 partitia_tenancy
 partitia_tenants
+partitia_layout_kind
 
 if partitia_engines.empty?
   say "partitia: the recipe selects no engines (templates.partitia.engines)", :yellow
@@ -304,6 +624,7 @@ else
   # install-order cycle stops here
   partitia_say_resolution
   partitia_add_gems
+  partitia_tailwind_gem
   partitia_record_recipe
   partitia_ignore_local_secrets
   after_bundle { partitia_install }

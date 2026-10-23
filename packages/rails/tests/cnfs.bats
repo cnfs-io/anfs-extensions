@@ -296,7 +296,7 @@ recipe_config() {
     puts "dev asks=#{asks.join(",")}"' "$RAILS_SRC" "$HOME/apps/app"
 }
 
-@test "the single and multi recipes select the engines in D3's order, and answer every question" {
+@test "the single and multi recipes select the engines in D3's order with ui (D9), and answer every question" {
   RAILS_SRC="$BATS_TEST_DIRNAME/../home/.config/rails"
   ruby -e 'require "active_support"' 2>/dev/null || skip "no ruby with activesupport"
   mkdir -p "$HOME/apps/app"
@@ -304,28 +304,28 @@ recipe_config() {
   CNFS_RECIPE="$RAILS_SRC/recipes/single.yml" run recipe_config
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "strict=true templates=dev,partitia" ]
-  [ "${lines[1]}" = "engines=support,dev,telemetry,iam,cognito" ]
+  [ "${lines[1]}" = "engines=support,dev,telemetry,iam,cognito,ui" ]
   [ "${lines[2]}" = "tenants=" ]
   [ "${lines[3]}" = "dev asks=" ]
   CNFS_RECIPE="$RAILS_SRC/recipes/multi.yml" run recipe_config
   [ "${lines[0]}" = "strict=true templates=dev,partitia" ]
-  [ "${lines[1]}" = "engines=tenanted,support,dev,telemetry,iam,cognito" ]
+  [ "${lines[1]}" = "engines=tenanted,support,dev,telemetry,iam,cognito,ui" ]
   [ "${lines[2]}" = "tenants=acme" ]
   [ "${lines[3]}" = "dev asks=" ]
   # The recipe wins over the app's recorded partitia.yml; <name>.yml beside the app over both
   printf 'recipe: x\ntemplates:\n  partitia:\n    engines: [support]\n' > "$HOME/apps/app/partitia.yml"
   CNFS_RECIPE="$RAILS_SRC/recipes/multi.yml" run recipe_config
   [ "$status" -eq 0 ]
-  [ "${lines[1]}" = "engines=tenanted,support,dev,telemetry,iam,cognito" ]
+  [ "${lines[1]}" = "engines=tenanted,support,dev,telemetry,iam,cognito,ui" ]
   CNFS_RECIPE="" run recipe_config
   [ "${lines[1]}" = "engines=support" ]
   printf 'templates:\n  partitia:\n    engines: [iam]\n' > "$HOME/apps/app.yml"
   CNFS_RECIPE="$RAILS_SRC/recipes/multi.yml" run recipe_config
   [ "${lines[1]}" = "engines=iam" ]
-  # No recipe at all: no partitia template, as before
+  # No recipe at all: no partitia template; the old ui template is gone (partitia-ui is an engine)
   rm "$HOME/apps/app.yml" "$HOME/apps/app/partitia.yml"
   CNFS_RECIPE="" run recipe_config
-  [ "${lines[0]}" = "strict=true templates=dev,ui" ]
+  [ "${lines[0]}" = "strict=true templates=dev" ]
 }
 
 @test "server runs bin/dev with BINDING and PORT, from an engine's dummy" {
@@ -561,7 +561,7 @@ EOF
   [ "$status" -eq 1 ]
   [[ "$output" == *"good"$'\t'"fail"$'\t'"§8 headless"$'\t'"a layout in a core gem (app/views/layouts/partitia/good/application.html.erb)"* ]]
   [[ "$output" == *"good"$'\t'"fail"$'\t'"§8 headless"$'\t'"front-end gem dependencies in a core gem: turbo-rails tailwindcss-rails importmap-rails"* ]]
-  # A ui gem keeps its screens: ERB is a warning until D9, front-end gems are fine
+  # A ui gem keeps its screens: ERB is a warning (screens are Phlex), front-end gems are fine
   mv good ui_kit
   mkdir -p ui_kit/app/views/things && touch ui_kit/app/views/things/index.html.erb
   mv ui_kit/partitia-good.gemspec ui_kit/partitia-ui_kit.gemspec
@@ -570,7 +570,7 @@ EOF
   sed -i.bak 's/Good/UiKit/' ui_kit/lib/partitia/ui_kit/engine.rb
   printf 'jobs:\n  test:\n    strategy:\n      matrix:\n        gem: [ ui_kit ]\n' > .github/workflows/ci.yml
   run "$CNFS" engine check ui_kit
-  [[ "$output" == *"ui_kit"$'\t'"warn"$'\t'"§8 views"$'\t'"ERB views ("*"Phlex once ui's installer exists (D9)"* ]]
+  [[ "$output" == *"ui_kit"$'\t'"warn"$'\t'"§8 views"$'\t'"ERB views ("*"screens are Phlex (ADR 0008"* ]]
   [[ "$output" != *"§8 headless"* ]]
   # appwork's engines ship screens by design (ADR 0008 §3)
   mv ui_kit/partitia-ui_kit.gemspec ui_kit/appwork-ui_kit.gemspec
@@ -1043,8 +1043,9 @@ case "$url" in
     esac ;;
   */login-here/callback*) printf '302 %s\n' "${CALLBACK_TO:-$base/me}" ;;
   */me)
-    if [[ -n "${ME_ALERT:-}" ]]; then printf '<p id="alert">%s</p>\n<h1>Not signed in</h1>\n' "$ME_ALERT" > "$out"
-    else printf '<dl><dd id="principal">urn:partitia:iam::abc:user/1 (root)</dd>\n<dd id="database">storage/development.sqlite3</dd></dl>\n' > "$out"; fi
+    # /me as Phlex renders it (partitia-ui's shell): one line, attributes after the id
+    if [[ -n "${ME_ALERT:-}" ]]; then printf '<main class="m"><div role="alert" class="a"><div class="d"><p id="alert">%s</p></div></div><div class="c"><h3>Not signed in</h3></div></main>\n' "$ME_ALERT" > "$out"
+    else printf '<dl class="g"><dt class="t">Principal</dt><dd id="principal" class="v">urn:partitia:iam::abc:user/1 (root)</dd><dt class="t">Database</dt><dd id="database" class="v">storage/development.sqlite3</dd></dl>\n' > "$out"; fi
     printf '200' ;;
   *) printf '000' ;;
 esac

@@ -1,10 +1,11 @@
 ---
 # cnfs new multi <name>: a multi-tenant app on the partitia engines, the tenant from the subdomain
-# (*.localhost) (ROADMAP D5). Merged over partitia.yml; a <name>.yml beside the app is merged
-# over this.
+# (*.localhost) (ROADMAP D5), with partitia-ui's shell as its layout and the tenant console
+# (D9; `layout: erb` under partitia: for an ERB layout rendering the shell). Merged over
+# partitia.yml; a <name>.yml beside the app is merged over this.
 templates:
   partitia:
-    engines: [tenanted, support, dev, telemetry, iam, cognito]
+    engines: [tenanted, support, dev, telemetry, iam, cognito, ui]
     # Demo tenants: http://acme.localhost:3000
     tenants: [acme]
   # Every gem the dev template would ask about is answered, so rails new asks nothing
@@ -18,5 +19,3 @@ templates:
         install: :required
       rspec-rails:
         install: :required
-  # The UI (Phlex, RubyUI) is D9
-  ui: false
