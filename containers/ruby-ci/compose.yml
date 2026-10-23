@@ -1,6 +1,6 @@
 # ruby-ci — a repo's Ruby CI job, run locally in a throwaway Linux container.
 #
-# A job, not a service: `pcm run ruby-ci -- ruby-ci <dir>...` (partitia's `pt ci` sets
+# A job, not a service: `pcm run ruby-ci -- ruby-ci <dir>...` (`cnfs ci` sets
 # RUBY_CI_SRC and RUBY_CI_TAG from the repo's CI workflow). Every variable, with its
 # default, lives in .env.schema.
 

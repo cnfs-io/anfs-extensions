@@ -2,7 +2,7 @@
 
 # partitia.rb: wire an app with the partitia engines its recipe selects (ROADMAP D5).
 #
-# The recipe is the answers file (`pt new single <name>`: recipes/single.yml):
+# The recipe is the answers file (`cnfs new single <name>`: recipes/single.yml):
 #
 #   templates:
 #     partitia:
@@ -13,7 +13,7 @@
 # `gem-local list`), then bundled; its installer runs in the D3 order (tenanted first, while
 # database.yml is still stock), then db:prepare, then (with tenanted) db:seed provisions the
 # platform database and the demo tenants. The app records its recipe in ./partitia.yml, so
-# `pt template apply partitia` in it does the same again; the installers are idempotent, so a
+# `cnfs template apply partitia` in it does the same again; the installers are idempotent, so a
 # second run changes nothing. With iam and cognito it adds /me, the page a sign-in is checked on
 # (D6), and ends with how the first sign-in goes (root's bootstrap link token).
 
@@ -68,7 +68,7 @@ def partitia_add_gems
   end
 end
 
-# Where the app was made from, so pt list shows it and a later apply reads the same engines
+# Where the app was made from, so cnfs list shows it and a later apply reads the same engines
 def partitia_record_recipe
   path = File.join(destination_root, "partitia.yml")
   return if File.exist?(path)
@@ -80,17 +80,17 @@ def partitia_record_recipe
   section["tenants"] = partitia_tenants unless partitia_tenants.empty?
   doc = { "recipe" => recipe, "templates" => { "partitia" => section } }.compact
   create_file "partitia.yml", <<~YAML
-    # The recipe this app was made from (pt new). The Rails templates in ~/.config/rails read
-    # it again when one is applied here: pt template apply partitia
+    # The recipe this app was made from (cnfs new). The Rails templates in ~/.config/rails read
+    # it again when one is applied here: cnfs template apply partitia
     #{YAML.dump(doc).delete_prefix("---\n").chomp}
   YAML
 end
 
 # Secrets that must never be committed, ignored from the start so the app stays clean:
-# - config/partitia_<engine>.local.yml: what pt services stores (PARTITIA_SECRETS_STORE=local)
+# - config/partitia_<engine>.local.yml: what cnfs services stores (CNFS_SECRETS_STORE=local)
 # - config/credentials/*.key: per-environment credential keys (Rails ignores only /config/*.key)
 PARTITIA_IGNORED_SECRETS = {
-  "/config/*.local.yml" => "Secrets pt services stores (PARTITIA_SECRETS_STORE=local)",
+  "/config/*.local.yml" => "Secrets cnfs services stores (CNFS_SECRETS_STORE=local)",
   "/config/credentials/*.key" => "Per-environment credential keys"
 }.freeze
 
@@ -130,7 +130,7 @@ def partitia_me_page
 
   unless File.exist?(File.join(destination_root, "app/controllers/me_controller.rb"))
     create_file "app/controllers/me_controller.rb", <<~RUBY
-      # Who is signed in (pt new, ROADMAP D6): the page to check a sign-in on. The app's UI is D7's.
+      # Who is signed in (cnfs new, ROADMAP D6): the page to check a sign-in on. The app's UI is D7's.
       class MeController < ApplicationController
         include Partitia::Iam::Authenticatable
 
@@ -160,7 +160,7 @@ def partitia_me_page
   # Land on it after signing in (the installer leaves this line commented, defaulting to "/")
   gsub_file "config/initializers/partitia_cognito.rb",
             /^# Partitia::Cognito.after_sign_in_path  = "\/"$/,
-            %(Partitia::Cognito.after_sign_in_path  = "/me" # pt new: the sign-in check page)
+            %(Partitia::Cognito.after_sign_in_path  = "/me" # cnfs new: the sign-in check page)
 end
 
 # What the first sign-in needs (cognito fails closed: root claims itself with its link token)
@@ -171,10 +171,10 @@ def partitia_first_sign_in_note
   host = partitia_engines.include?("tenanted") ? "#{partitia_tenants.first || '<subdomain>'}.localhost" : "localhost"
   say ""
   say "First sign-in (root claims itself; cognito's policy is invite-only):", :green
-  say "  pt services && pt server"
+  say "  cnfs services && cnfs server"
   say "  bin/rails partitia:iam:bootstrap#{tenant}   # prints LINK_TOKEN=<token>, single use"
   say "  open http://#{host}:3000/auth/login?link_token=<token>, sign in to Authentik; you land on /me"
-  say "  pt smoke --login#{tenant.empty? ? '' : " --host #{host}"} does the same headless, as Authentik's akadmin"
+  say "  cnfs smoke --login#{tenant.empty? ? '' : " --host #{host}"} does the same headless, as Authentik's akadmin"
 end
 
 def partitia_install

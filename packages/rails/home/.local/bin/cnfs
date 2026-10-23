@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# partitia — create, run and work in the Rails apps and engines built on Partitia
+# cnfs — create, run and work in the Rails apps and engines built on Partitia (and the engine
+# families on it, e.g. appwork)
 #
 # Apps are made by `rails new` with the templates in ~/.config/rails (railsrc applies them). A
-# recipe is the templates' answers: `new <recipe> <name>` takes <recipe>.yml from PARTITIA_APPS_HOME
+# recipe is the templates' answers: `new <recipe> <name>` takes <recipe>.yml from CNFS_APPS_HOME
 # or ~/.config/rails/recipes (single, multi), and <name>.yml beside the app is read too. Engines
 # are `rails plugin new` with the same templates.
 set -euo pipefail
@@ -11,7 +12,7 @@ set -euo pipefail
 
 # Paths, messages, the log and the command line come from anfs
 if [[ ! -f "$HOME/.local/lib/anfs/paths.sh" ]]; then
-  echo "partitia: ~/.local/lib/anfs is missing or out of date; install core/anfs again" >&2
+  echo "cnfs: ~/.local/lib/anfs is missing or out of date; install core/anfs again" >&2
   exit 69
 fi
 # The bash floor, first: re-execs under bash 5 when this is macOS's 3.2
@@ -20,7 +21,7 @@ source "$HOME/.local/lib/anfs/bash.sh"
 # shellcheck source=/dev/null
 source "$HOME/.local/lib/anfs/paths.sh"
 if [[ ! -f "$ANFS_LIB_DIR/table.sh" ]]; then
-  echo "partitia: $ANFS_LIB_DIR is out of date; install core/anfs again" >&2
+  echo "cnfs: $ANFS_LIB_DIR is out of date; install core/anfs again" >&2
   exit 69
 fi
 # shellcheck source=/dev/null
@@ -33,90 +34,92 @@ source "$ANFS_LIB_DIR/table.sh"
 # shellcheck source=/dev/null
 if [[ -f "$ANFS_LIB_DIR/config.sh" ]]; then source "$ANFS_LIB_DIR/config.sh"; fi
 
-anfs_tool_paths partitia
-: "${PARTITIA_APPS_HOME:=$PARTITIA_DATA_HOME/apps}"
-: "${PARTITIA_BIND:=0.0.0.0}"
-: "${PARTITIA_PORT:=3000}"
-: "${PARTITIA_SECRETS_STORE:=local}"
-: "${PARTITIA_FNOX_PROVIDER:=}"
-: "${PARTITIA_SMOKE_TIMEOUT:=120}"
+anfs_tool_paths cnfs
+: "${CNFS_APPS_HOME:=$CNFS_DATA_HOME/apps}"
+: "${CNFS_BIND:=0.0.0.0}"
+: "${CNFS_PORT:=3000}"
+: "${CNFS_SECRETS_STORE:=local}"
+: "${CNFS_FNOX_PROVIDER:=}"
+: "${CNFS_SMOKE_TIMEOUT:=120}"
 RAILS_TEMPLATES_HOME="$XDG_CONFIG_HOME/rails"
 
 EX_UNAVAIL=69
 
-CLI_TOOL=partitia
+CLI_TOOL=cnfs
 
-cli_cmd new "Create a Rails app in PARTITIA_APPS_HOME with the templates. The recipe
-answers them: <recipe>.yml in PARTITIA_APPS_HOME, else ~/.config/rails/recipes (single,
+cli_cmd new "Create a Rails app in CNFS_APPS_HOME with the templates. The recipe
+answers them: <recipe>.yml in CNFS_APPS_HOME, else ~/.config/rails/recipes (single,
 multi: the partitia engines, wired), and <name>.yml beside the app; a <name>.sh there
 runs instead of rails new. Other options go on to rails new" \
   --opt "-f --force: Replace an app that is already there" \
   --passthrough --arg "[recipe]" --arg "name"
-cli_cmd list "Apps in PARTITIA_APPS_HOME, and recipes not made yet: APP STATUS RECIPE PATH
+cli_cmd list "Apps in CNFS_APPS_HOME, and recipes not made yet: APP STATUS RECIPE PATH
 (RECIPE: what the app was made from, recorded in its partitia.yml, else <name>.yml)" \
   --alias ls
-cli_cmd server "Run the app (or an engine's dummy) on PARTITIA_BIND, through bin/dev when
-there is one; without a port, the first free one from PARTITIA_PORT" \
+cli_cmd path "Print an app's dir; without one, the other end of an engine and its dummy
+(the dummy from anywhere in the engine, the engine from anywhere in the dummy)" \
+  --arg "[app]"
+cli_cmd cd "Change to what path prints (requires ~/.config/sh/cnfs.sh)" --arg "[app]"
+cli_cmd server "Run the app (or an engine's dummy) on CNFS_BIND, through bin/dev when
+there is one; without a port, the first free one from CNFS_PORT" \
   --alias s --arg "[port]"
 cli_cmd log "Follow the app's log: development, test or production (a prefix will do)" \
   --arg "[env]"
+cli_cmd services "Provision the pcm services the app's engines declare (gemspec metadata
+partitia.services), through pcm provision: SERVICE STATUS DETAIL. Secrets go to
+CNFS_SECRETS_STORE, never to the screen. Exit 1 if any failed or disagree" \
+  --opt "--down: Deprovision them instead (pcm deprovision; starts nothing)" --arg "[app]"
+cli_cmd smoke "The D6 acceptance, cheap, against the app as served (cnfs services ran, cnfs server
+is serving it): /up, /auth/login to the IdP, a forced error in GlitchTip, a trace in Tempo:
+CHECK STATUS DETAIL. Exit 1 if any fail" \
+  --opt "--url URL: The app's base URL (default http://localhost:CNFS_PORT)" \
+  --opt "--timeout SECONDS: How long to wait for GlitchTip and Tempo (default CNFS_SMOKE_TIMEOUT)" \
+  --opt "--login: Also sign in through Authentik, headless, as its bootstrap admin (akadmin), to the app's /me (claims an unclaimed root with its bootstrap link token). Row login" \
+  --opt "--host HOST: Where the login redirect is checked and --login signs in (default the --url host): a tenant's, e.g. acme.localhost, in a multi-tenant app, whose apex is no sign-in (a 404)" \
+  --arg "[app]"
 cli_group engine "Rails engines"
 cli_cmd "engine new" "Create a mountable engine with an RSpec dummy (spec/dummy) in the
 current dir, with the templates. Other options go on to rails plugin new" \
   --opt "--full: Full but not mountable (no isolate_namespace)" \
   --opt "--plain: Neither full nor mountable, no dummy" \
   --passthrough --arg "name"
-cli_cmd "engine check" "Check the repo's gems against the engine contract (ARCHITECTURE.md):
-GEM STATUS CHECK DETAIL, what failed or warns (--all: every check). Exit 1 if any fail" \
+cli_cmd "engine check" "Check the repo's gems against the engine contract (partitia's
+ARCHITECTURE.md), in any engine family (partitia, appwork: the prefix is each gem's
+<prefix>-<dir>.gemspec): GEM STATUS CHECK DETAIL, what failed or warns (--all: every
+check). Exit 1 if any fail" \
   --opt "-a --all: Also list the checks that pass" --arg "[gem...]"
-cli_group template "The Rails templates in ~/.config/rails"
-cli_cmd "template list" "Templates: NAME PATH" --alias ls
-cli_cmd "template apply" "Apply a template to the app (or an engine's dummy)" \
-  --passthrough --arg "template"
 cli_cmd ci "Run what the repo's CI runs (.github/workflows/ci.yml: its RUBY_VERSION and gem
 matrix) in a throwaway Linux container (pcm's ruby-ci): GEM STATUS SPECS LINT. Only
 committed work is tested, as in CI" \
   --arg "[gem...]"
-cli_cmd services "Provision the pcm services the app's engines declare (gemspec metadata
-partitia.services), through pcm provision: SERVICE STATUS DETAIL. Secrets go to
-PARTITIA_SECRETS_STORE, never to the screen. Exit 1 if any failed or disagree" \
-  --opt "--down: Deprovision them instead (pcm deprovision; starts nothing)" --arg "[app]"
-cli_cmd smoke "The D6 acceptance, cheap, against the app as served (pt services ran, pt server
-is serving it): /up, /auth/login to the IdP, a forced error in GlitchTip, a trace in Tempo:
-CHECK STATUS DETAIL. Exit 1 if any fail" \
-  --opt "--url URL: The app's base URL (default http://localhost:PARTITIA_PORT)" \
-  --opt "--timeout SECONDS: How long to wait for GlitchTip and Tempo (default PARTITIA_SMOKE_TIMEOUT)" \
-  --opt "--login: Also sign in through Authentik, headless, as its bootstrap admin (akadmin), to the app's /me (claims an unclaimed root with its bootstrap link token). Row login" \
-  --opt "--host HOST: Where the login redirect is checked and --login signs in (default the --url host): a tenant's, e.g. acme.localhost, in a multi-tenant app, whose apex is no sign-in (a 404)" \
-  --arg "[app]"
-cli_cmd path "Print an app's dir; without one, the other end of an engine and its dummy
-(the dummy from anywhere in the engine, the engine from anywhere in the dummy)" \
-  --arg "[app]"
-cli_cmd cd "Change to what path prints (requires ~/.config/sh/partitia.sh)" --arg "[app]"
+cli_group template "The Rails templates in ~/.config/rails"
+cli_cmd "template list" "Templates: NAME PATH" --alias ls
+cli_cmd "template apply" "Apply a template to the app (or an engine's dummy)" \
+  --passthrough --arg "template"
 ! declare -F anfs_config_declare >/dev/null || anfs_config_declare
 cli_standard
 
 cli_help_epilogue() {
   cat <<'EOF'
-`pt` is partitia. Through the shell function (~/.config/sh/partitia.sh), `new` and
+Through the shell function (~/.config/sh/cnfs.sh), `cd` changes dir and `new` and
 `engine new` leave you in what they made.
 
-Settings (~/.config/partitia/partitia.env documents them; this machine's in
-partitia.local.env; the environment wins):
-  PARTITIA_APPS_HOME  Where apps are made and their recipes are
-                      (default ~/.local/share/partitia/apps)
-  PARTITIA_BIND       The address the server binds (default 0.0.0.0)
-  PARTITIA_PORT       The first port the server tries (default 3000); services
+Settings (~/.config/cnfs/cnfs.env documents them; this machine's in cnfs.local.env;
+the environment wins):
+  CNFS_APPS_HOME      Where apps are made and their recipes are
+                      (default ~/.local/share/cnfs/apps)
+  CNFS_BIND           The address the server binds (default 0.0.0.0)
+  CNFS_PORT           The first port the server tries (default 3000); services
                       registers http://localhost:<it>/<cognito mount>/callback,
                       and with tenanted http://<any subdomain>.localhost:<it>/...
-  PARTITIA_SECRETS_STORE  Where services puts secrets: local (default;
+  CNFS_SECRETS_STORE  Where services puts secrets: local (default;
                       config/partitia_<engine>.local.yml, gitignored) or fnox
                       (fnox set, in the app's fnox.toml)
-  PARTITIA_FNOX_PROVIDER  The fnox provider for fnox (default: fnox's default)
-  PARTITIA_SMOKE_TIMEOUT  Seconds smoke waits for an error in GlitchTip and a
+  CNFS_FNOX_PROVIDER  The fnox provider for fnox (default: fnox's default)
+  CNFS_SMOKE_TIMEOUT  Seconds smoke waits for an error in GlitchTip and a
                       trace in Tempo (default 120; Tempo takes about 30)
-  PARTITIA_LOGIN_USER  Who smoke --login signs in as (default akadmin)
-  PARTITIA_LOGIN_PASSWORD  Its password (default: authentik's bootstrap one,
+  CNFS_LOGIN_USER     Who smoke --login signs in as (default akadmin)
+  CNFS_LOGIN_PASSWORD Its password (default: authentik's bootstrap one,
                       AUTHENTIK_BOOTSTRAP_PASSWORD, read through pcm exec)
 
 `server` runs under `fnox exec` when the app has a fnox.toml.
@@ -132,9 +135,9 @@ _need_rails() {
 
 # The default is made when first needed; a dir someone set has to be there (a typo is not made)
 _apps_home() {
-  local home="$PARTITIA_APPS_HOME"
+  local home="$CNFS_APPS_HOME"
   if [[ ! -d "$home" ]]; then
-    [[ "$home" == "$PARTITIA_DATA_HOME/apps" ]] || die "PARTITIA_APPS_HOME is not a directory: $(anfs_display "$home")"
+    [[ "$home" == "$CNFS_DATA_HOME/apps" ]] || die "CNFS_APPS_HOME is not a directory: $(anfs_display "$home")"
     mkdir -p "$home"
   fi
   (cd -P "$home" && pwd -P)
@@ -165,9 +168,9 @@ _in_app() {
   _app_dir || die "not in a Rails app or engine (nothing with config/application.rb or spec/dummy)"
 }
 
-# Tell the shell function where to go: it passes PARTITIA_CD_FILE and cds to what is written there
+# Tell the shell function where to go: it passes CNFS_CD_FILE and cds to what is written there
 _cd_to() {
-  [[ -z "${PARTITIA_CD_FILE:-}" ]] || echo "$1" > "$PARTITIA_CD_FILE"
+  [[ -z "${CNFS_CD_FILE:-}" ]] || echo "$1" > "$CNFS_CD_FILE"
 }
 
 _rails_in() {
@@ -226,9 +229,9 @@ cmd_new() {
   [[ ! -f "$home/$name.yml" || "$home/$name.yml" == "$recipe_file" ]] || anfs_info "Recipe: $(anfs_display "$home/$name.yml")"
   if [[ -f "$home/$name.sh" ]]; then
     anfs_info "Running $(anfs_display "$home/$name.sh")"
-    (cd "$home" && PARTITIA_APP="$name" PARTITIA_RECIPE="$recipe_file" bash "./$name.sh" "$@")
+    (cd "$home" && CNFS_APP="$name" CNFS_RECIPE="$recipe_file" bash "./$name.sh" "$@")
   elif [[ -n "$recipe_file" ]]; then
-    (cd "$home" && PARTITIA_RECIPE="$recipe_file" rails new "$name" "$@")
+    (cd "$home" && CNFS_RECIPE="$recipe_file" rails new "$name" "$@")
   else
     (cd "$home" && rails new "$name" "$@")
   fi
@@ -276,7 +279,7 @@ cmd_server() {
   app="$(_in_app)"
 
   if [[ -z "$port" ]]; then
-    port="$PARTITIA_PORT"
+    port="$CNFS_PORT"
     while ! _port_free "$port"; do
       anfs_info "Port $port is busy"
       port=$((port + 1))
@@ -285,7 +288,7 @@ cmd_server() {
   [[ "$port" =~ ^[0-9]+$ ]] || anfs_fail "$CLI_EX_USAGE" "not a port: $port"
 
   cd "$app"
-  # The app's secrets (pt services with PARTITIA_SECRETS_STORE=fnox) are in its fnox.toml
+  # The app's secrets (cnfs services with CNFS_SECRETS_STORE=fnox) are in its fnox.toml
   local -a under=()
   if [[ -f fnox.toml ]]; then
     if command -v fnox >/dev/null 2>&1; then
@@ -294,16 +297,16 @@ cmd_server() {
       warn "fnox.toml is here but fnox is not installed: running without its secrets"
     fi
   fi
-  anfs_info "$(anfs_display "$app") on http://$PARTITIA_BIND:$port"
+  anfs_info "$(anfs_display "$app") on http://$CNFS_BIND:$port"
   if [[ -x bin/dev ]]; then
     # rails server reads BINDING, so it holds through foreman and Procfile.dev
-    BINDING="$PARTITIA_BIND" PORT="$port" exec "${under[@]}" bin/dev
+    BINDING="$CNFS_BIND" PORT="$port" exec "${under[@]}" bin/dev
   fi
   _need_rails
   if [[ -x bin/rails ]]; then
-    exec "${under[@]}" bin/rails server -b "$PARTITIA_BIND" -p "$port"
+    exec "${under[@]}" bin/rails server -b "$CNFS_BIND" -p "$port"
   fi
-  exec "${under[@]}" rails server -b "$PARTITIA_BIND" -p "$port"
+  exec "${under[@]}" rails server -b "$CNFS_BIND" -p "$port"
 }
 
 cmd_log() {
@@ -349,15 +352,29 @@ _check() {
   [[ "$1" != fail ]] || CHECK_FAILED=1
 }
 
-_check_gem() {
-  local dir="$1" name="${1##*/}" spec lock engine f platform
-  CHECK_GEM="$name"
-  spec="$dir/partitia-$name.gemspec"
+# A snake_case word as a Ruby constant: tenanted -> Tenanted, foo_bar -> FooBar
+_camelize() {
+  local w out="" part
+  IFS=_ read -ra w <<< "$1"
+  for part in "${w[@]}"; do out+="${part^}"; done
+  echo "$out"
+}
 
-  if [[ -f "$spec" ]] && grep -qE "spec\.name[[:space:]]*=[[:space:]]*\"partitia-$name\"" "$spec"; then
-    _check ok "§1 gem name" "partitia-$name"
+_check_gem() {
+  local dir="$1" name="${1##*/}" spec prefix mod lock engine f platform
+  local -a specs=()
+  CHECK_GEM="$name"
+  # The family's prefix is the gemspec's: <dir>/<prefix>-<dir>.gemspec (partitia-iam, appwork-okf)
+  for f in "$dir"/*-"$name".gemspec; do [[ -f "$f" ]] && specs+=("$f"); done
+  if [[ ${#specs[@]} -ne 1 ]]; then
+    _check fail "§1 gem name" "no single <prefix>-$name.gemspec"
+    return 0
+  fi
+  spec="${specs[0]}" f="${spec##*/}" prefix="${f%-"$name".gemspec}"
+  if grep -qE "spec\.name[[:space:]]*=[[:space:]]*\"$prefix-$name\"" "$spec"; then
+    _check ok "§1 gem name" "$prefix-$name"
   else
-    _check fail "§1 gem name" "no partitia-$name.gemspec naming partitia-$name"
+    _check fail "§1 gem name" "$prefix-$name.gemspec does not name $prefix-$name"
     return 0
   fi
   if grep -q 'required_ruby_version' "$spec"; then
@@ -401,17 +418,27 @@ _check_gem() {
     _check ok "§5 no overwrite"
   fi
 
-  engine="$dir/lib/partitia/$name/engine.rb"
+  engine="$dir/lib/$prefix/$name/engine.rb"
   if [[ -f "$engine" ]] && grep -qE '<[[:space:]]*(::)?Rails::Engine' "$engine"; then
+    mod="$(_camelize "$prefix")::$(_camelize "$name")"
+    # module <Prefix> / module <Name> nested, or module <Prefix>::<Name>
+    if grep -qE "^[[:space:]]*module[[:space:]]+$mod([[:space:]]|$)" "$engine" ||
+       { grep -qE "^module[[:space:]]+${mod%%::*}([[:space:]]|$)" "$engine" &&
+         grep -qE "^[[:space:]]+module[[:space:]]+${mod##*::}([[:space:]]|$)" "$engine"; }; then
+      _check ok "§1 namespace" "$mod"
+    else
+      _check fail "§1 namespace" "lib/$prefix/$name/engine.rb is not in module $mod"
+    fi
+    # Every family's engines register with partitia-support (appwork's too)
     if grep -q 'Partitia::Support.plugins << self' "$engine"; then
       _check ok "§3 registers"
     else
       _check fail "§3 registers" "engine.rb lacks Partitia::Support.plugins << self"
     fi
-    if [[ -f "$dir/lib/generators/partitia/$name/install/install_generator.rb" ]]; then
-      _check ok "§5 install generator" "partitia:$name:install"
+    if [[ -f "$dir/lib/generators/$prefix/$name/install/install_generator.rb" ]]; then
+      _check ok "§5 install generator" "$prefix:$name:install"
     else
-      _check fail "§5 install generator" "no lib/generators/partitia/$name/install/install_generator.rb"
+      _check fail "§5 install generator" "no lib/generators/$prefix/$name/install/install_generator.rb"
     fi
     f="$(find "$dir/app/views" -name '*.erb' ! -path '*/layouts/*' 2>/dev/null | head -n 1 || true)"
     if [[ -n "$f" ]]; then
@@ -481,7 +508,7 @@ cmd_template_list() {
 cmd_template_apply() {
   local name="$1" file app
   shift
-  file="$(_template_path "$name")" || die "no template $name (partitia template list)"
+  file="$(_template_path "$name")" || die "no template $name (cnfs template list)"
   app="$(_in_app)"
   _need_rails
   cd "$app"
@@ -536,15 +563,15 @@ cmd_ci() {
 SERVICES_PROBE='
 Gem.loaded_specs.each_value do |s|
   v = s.metadata["partitia.services"].to_s.strip
-  puts ["pt:engine", s.name, v, s.full_gem_path].join("\t") unless v.empty?
+  puts ["cnfs:engine", s.name, v, s.full_gem_path].join("\t") unless v.empty?
 end
 slug = Rails.application.class.module_parent_name.underscore.dasherize.gsub(/[^a-z0-9_-]/, "-")
-puts ["pt:slug", slug].join("\t")
+puts ["cnfs:slug", slug].join("\t")
 if defined?(Partitia::Cognito::Config)
   c = Partitia::Cognito::Config.new
-  puts ["pt:cognito", c.issuer.to_s, c.client_id.to_s].join("\t")
+  puts ["cnfs:cognito", c.issuer.to_s, c.client_id.to_s].join("\t")
 end
-puts "pt:tenanted" if defined?(Partitia::Tenanted)
+puts "cnfs:tenanted" if defined?(Partitia::Tenanted)
 '
 
 _svc_row() {
@@ -557,7 +584,7 @@ _svc_row() {
 _svc_pcm() {
   local verb="$1" svc="$2"
   shift 2
-  SVC_OUT="$(pcm "$verb" "$svc" --as "partitia/$SVC_SLUG" "$@")"
+  SVC_OUT="$(pcm "$verb" "$svc" --as "cnfs/$SVC_SLUG" "$@")"
 }
 
 # A value from SVC_OUT's KEY=VALUE lines
@@ -581,11 +608,11 @@ _cognito_mount() {
 _svc_tenant_redirect_regex() {
   local mount
   mount="$(_cognito_mount)"
-  printf 'http://[a-z0-9-]+\\.localhost:%s%s/callback' "$PARTITIA_PORT" "${mount//./\\.}"
+  printf 'http://[a-z0-9-]+\\.localhost:%s%s/callback' "$CNFS_PORT" "${mount//./\\.}"
 }
 
 _svc_authentik() {
-  local rc=0 args=("slug=$SVC_SLUG" "redirect=http://localhost:$PARTITIA_PORT$(_cognito_mount)/callback")
+  local rc=0 args=("slug=$SVC_SLUG" "redirect=http://localhost:$CNFS_PORT$(_cognito_mount)/callback")
   # Multi-tenant: the apex stays a strict redirect, the tenants' subdomains match the regex
   [[ -z "$SVC_TENANTED" ]] || args+=("redirect_regex=$(_svc_tenant_redirect_regex)")
   if $SVC_DOWN; then
@@ -621,7 +648,7 @@ _svc_glitchtip() {
     # The project is gone, so is its DSN: take it out of the store too
     local gone
     gone="$(_secret_delete telemetry error_dsn)" ||
-      { _svc_row glitchtip failed "project partitia/$SVC_SLUG gone; error_dsn not removed ($PARTITIA_SECRETS_STORE)"; return 0; }
+      { _svc_row glitchtip failed "project partitia/$SVC_SLUG gone; error_dsn not removed ($CNFS_SECRETS_STORE)"; return 0; }
     _svc_row glitchtip deprovisioned "project partitia/$SVC_SLUG${gone:+; error_dsn removed from $gone}"
     return 0
   fi
@@ -629,7 +656,7 @@ _svc_glitchtip() {
   [[ $rc -eq 0 ]] || { _svc_row glitchtip failed "pcm provision glitchtip exited $rc"; return 0; }
   local dsn where
   dsn="$(_svc_val DSN)" || { _svc_row glitchtip failed "pcm provision glitchtip printed no DSN"; return 0; }
-  where="$(_secret_put telemetry error_dsn "$dsn")" || { _svc_row glitchtip failed "error_dsn not stored ($PARTITIA_SECRETS_STORE)"; return 0; }
+  where="$(_secret_put telemetry error_dsn "$dsn")" || { _svc_row glitchtip failed "error_dsn not stored ($CNFS_SECRETS_STORE)"; return 0; }
   _svc_row glitchtip provisioned "error_dsn in $where"
 }
 
@@ -664,7 +691,7 @@ _svc_telemetry() {
 # Prints where it went.
 _secret_put() {
   local engine="$1" key="$2" value="$3"
-  case "$PARTITIA_SECRETS_STORE" in
+  case "$CNFS_SECRETS_STORE" in
     local)
       # anyway_config merges config/<name>.local.yml over <name>.yml in development only
       # (Anyway::Settings.use_local_files). The local file is merged as it is, not by
@@ -684,7 +711,7 @@ _secret_put() {
     fnox)
       local var="PARTITIA_${engine^^}_${key^^}"
       local -a p=()
-      [[ -z "$PARTITIA_FNOX_PROVIDER" ]] || p=(-p "$PARTITIA_FNOX_PROVIDER")
+      [[ -z "$CNFS_FNOX_PROVIDER" ]] || p=(-p "$CNFS_FNOX_PROVIDER")
       # The bare name: fnox writes the app's fnox.toml and still reads the providers its
       # parents' define (a path would load that file alone)
       [[ -f "$SVC_APP/fnox.toml" ]] || : > "$SVC_APP/fnox.toml"
@@ -697,7 +724,7 @@ _secret_put() {
 # Remove engine $1's setting $2 from the store. Prints where it was; nothing when it was not there.
 _secret_delete() {
   local engine="$1" key="$2"
-  case "$PARTITIA_SECRETS_STORE" in
+  case "$CNFS_SECRETS_STORE" in
     local)
       local rel="config/partitia_$engine.local.yml"
       [[ -f "$SVC_APP/$rel" ]] || return 0
@@ -727,11 +754,11 @@ _gitignore_local() {
   local text=""
   [[ ! -f "$gi" ]] || IFS= read -r -d '' text < "$gi" || true
   { [[ -z "$text" || "$text" == *$'\n' ]] || echo
-    echo "# Secrets pt services stores (PARTITIA_SECRETS_STORE=local)"
+    echo "# Secrets cnfs services stores (CNFS_SECRETS_STORE=local)"
     echo "$line"; } >> "$gi"
 }
 
-# An app by name in PARTITIA_APPS_HOME, else the one we are in
+# An app by name in CNFS_APPS_HOME, else the one we are in
 _app_arg() {
   if [[ $# -gt 0 && -n "$1" ]]; then
     local dir
@@ -746,11 +773,11 @@ _app_arg() {
 cmd_services() {
   command -v pcm >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "pcm is not installed (ppm install pcm)"
   SVC_DOWN="${CLI_OPT[down]:-false}"
-  case "$PARTITIA_SECRETS_STORE" in
+  case "$CNFS_SECRETS_STORE" in
     local) ;;
     fnox) $SVC_DOWN || command -v fnox >/dev/null 2>&1 ||
-            anfs_fail "$EX_UNAVAIL" "PARTITIA_SECRETS_STORE is fnox but fnox is not installed" ;;
-    *) die "PARTITIA_SECRETS_STORE is local or fnox, not '$PARTITIA_SECRETS_STORE'" ;;
+            anfs_fail "$EX_UNAVAIL" "CNFS_SECRETS_STORE is fnox but fnox is not installed" ;;
+    *) die "CNFS_SECRETS_STORE is local or fnox, not '$CNFS_SECRETS_STORE'" ;;
   esac
   SVC_APP="$(_app_arg "${1:-}")"
   cd "$SVC_APP"
@@ -763,10 +790,10 @@ cmd_services() {
   local -a order=()
   while IFS=$'\t' read -r tag a b c; do
     case "$tag" in
-      pt:slug) SVC_SLUG="$a" ;;
-      pt:cognito) SVC_COGNITO_SET=1 SVC_ISSUER="$a" SVC_CLIENT_ID="$b" ;;
-      pt:tenanted) SVC_TENANTED=1 ;;
-      pt:engine)
+      cnfs:slug) SVC_SLUG="$a" ;;
+      cnfs:cognito) SVC_COGNITO_SET=1 SVC_ISSUER="$a" SVC_CLIENT_ID="$b" ;;
+      cnfs:tenanted) SVC_TENANTED=1 ;;
+      cnfs:engine)
         for svc in $b; do
           [[ -n "${SVC_BY[$svc]:-}" ]] || order+=("$svc")
           SVC_BY[$svc]+="${SVC_BY[$svc]:+ }$a"
@@ -782,7 +809,7 @@ cmd_services() {
       authentik) _svc_authentik ;;
       glitchtip) _svc_glitchtip ;;
       telemetry) _svc_telemetry ;;
-      *) _svc_row "$svc" unsupported "${SVC_BY[$svc]} declares it; pt services does not know it" ;;
+      *) _svc_row "$svc" unsupported "${SVC_BY[$svc]} declares it; cnfs services does not know it" ;;
     esac
   done
   printf '%s' "$SVC_ROWS" | anfs_table "SERVICE STATUS DETAIL" "service status detail"
@@ -796,19 +823,19 @@ cmd_services() {
 # reporting is on (never the DSN) and cognito's issuer
 SMOKE_PROBE='
 slug = Rails.application.class.module_parent_name.underscore.dasherize.gsub(/[^a-z0-9_-]/, "-")
-puts ["pt:slug", slug].join("\t")
+puts ["cnfs:slug", slug].join("\t")
 if defined?(Partitia::Telemetry::Config)
   t = Partitia::Telemetry::Config.new
-  puts ["pt:service", (t.sdk_service_name || ENV["OTEL_SERVICE_NAME"]).to_s].join("\t")
-  puts ["pt:errors", t.error_reporting? && defined?(Sentry) && Sentry.initialized? ? "on" : "off"].join("\t")
+  puts ["cnfs:service", (t.sdk_service_name || ENV["OTEL_SERVICE_NAME"]).to_s].join("\t")
+  puts ["cnfs:errors", t.error_reporting? && defined?(Sentry) && Sentry.initialized? ? "on" : "off"].join("\t")
 end
-puts ["pt:cognito", Partitia::Cognito::Config.new.issuer.to_s].join("\t") if defined?(Partitia::Cognito::Config)
-puts "pt:tenanted" if defined?(Partitia::Tenanted)
+puts ["cnfs:cognito", Partitia::Cognito::Config.new.issuer.to_s].join("\t") if defined?(Partitia::Cognito::Config)
+puts "cnfs:tenanted" if defined?(Partitia::Tenanted)
 '
 
 # The forced error: through the Rails error reporter, as the app reports one (sentry-rails sends
 # it, and flushes at exit). One message, so GlitchTip keeps one issue; the run is in its context
-SMOKE_ERROR='Rails.error.report(RuntimeError.new("pt smoke: a forced error"), handled: true, source: "pt.smoke", context: { pt_smoke: ARGV.first })'
+SMOKE_ERROR='Rails.error.report(RuntimeError.new("cnfs smoke: a forced error"), handled: true, source: "cnfs.smoke", context: { cnfs_smoke: ARGV.first })'
 
 _smoke_row() {
   SMOKE_ROWS+="$(anfs_row "$1" "$2" "${3:-}")"$'\n'
@@ -838,10 +865,10 @@ _smoke_glitchtip_count() {
 from apps.issue_events.models import IssueEvent
 from apps.projects.models import Project
 if Project.objects.filter(organization__slug='partitia', slug='$SMOKE_SLUG').exists():
-    print('pt:count', IssueEvent.objects.filter(issue__project__organization__slug='partitia', issue__project__slug='$SMOKE_SLUG').count())
+    print('cnfs:count', IssueEvent.objects.filter(issue__project__organization__slug='partitia', issue__project__slug='$SMOKE_SLUG').count())
 else:
-    print('pt:count none')" 2>/dev/null)" || return 1
-  n="$(sed -nE 's/^pt:count ([0-9]+|none)$/\1/p' <<< "$out" | sed -n '$p')"
+    print('cnfs:count none')" 2>/dev/null)" || return 1
+  n="$(sed -nE 's/^cnfs:count ([0-9]+|none)$/\1/p' <<< "$out" | sed -n '$p')"
   [[ -n "$n" ]] || return 1
   echo "$n"
 }
@@ -916,7 +943,7 @@ _smoke_login_flow() {
     elif [[ "$code" == 302 ]]; then
       next="$loc"
     else
-      echo "authentik answered $code at ${next%%\?*}, not a redirect to $base$mount/callback (pt services; the redirect URIs)"
+      echo "authentik answered $code at ${next%%\?*}, not a redirect to $base$mount/callback (cnfs services; the redirect URIs)"
       return 1
     fi
   done
@@ -963,11 +990,11 @@ _smoke_login() {
   [[ "$root" == claimed || ( "$root" == unclaimed && -n "$token" ) ]] ||
     { _smoke_row login fail "bin/rails partitia:iam:bootstrap printed no ROOT="; return 0; }
 
-  LOGIN_USER="${PARTITIA_LOGIN_USER:-akadmin}"
-  LOGIN_PASSWORD="${PARTITIA_LOGIN_PASSWORD:-}"
+  LOGIN_USER="${CNFS_LOGIN_USER:-akadmin}"
+  LOGIN_PASSWORD="${CNFS_LOGIN_PASSWORD:-}"
   if [[ -z "$LOGIN_PASSWORD" ]]; then
     LOGIN_PASSWORD="$(pcm exec -s server authentik -- printenv AUTHENTIK_BOOTSTRAP_PASSWORD 2>/dev/null)" ||
-      { _smoke_row login fail "no password: authentik is not running (pcm up authentik), or set PARTITIA_LOGIN_PASSWORD"; return 0; }
+      { _smoke_row login fail "no password: authentik is not running (pcm up authentik), or set CNFS_LOGIN_PASSWORD"; return 0; }
   fi
   LOGIN_JAR="$(mktemp)"
   if detail="$(_smoke_login_flow "$base" "$token")"; then
@@ -986,7 +1013,7 @@ _smoke_login() {
 cmd_smoke() {
   command -v pcm >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "pcm is not installed (ppm install pcm)"
   command -v curl >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "curl is not installed"
-  local url="${CLI_OPT[url]:-http://localhost:$PARTITIA_PORT}" timeout="${CLI_OPT[timeout]:-$PARTITIA_SMOKE_TIMEOUT}"
+  local url="${CLI_OPT[url]:-http://localhost:$CNFS_PORT}" timeout="${CLI_OPT[timeout]:-$CNFS_SMOKE_TIMEOUT}"
   url="${url%/}"
   [[ "$url" =~ ^https?://[^/]+$ ]] || anfs_fail "$CLI_EX_USAGE" "not a base URL: $url (http://host:port)"
   [[ "$timeout" =~ ^[0-9]+$ ]] || anfs_fail "$CLI_EX_USAGE" "not a number of seconds: $timeout"
@@ -999,11 +1026,11 @@ cmd_smoke() {
   SMOKE_SLUG="" SMOKE_SERVICE="" SMOKE_ROWS="" SMOKE_FAILED=0 SMOKE_TENANTED=false
   while IFS=$'\t' read -r tag a; do
     case "$tag" in
-      pt:slug) SMOKE_SLUG="$a" ;;
-      pt:service) SMOKE_SERVICE="$a" ;;
-      pt:errors) errors="$a" ;;
-      pt:cognito) cognito=true issuer="$a" ;;
-      pt:tenanted) SMOKE_TENANTED=true ;;
+      cnfs:slug) SMOKE_SLUG="$a" ;;
+      cnfs:service) SMOKE_SERVICE="$a" ;;
+      cnfs:errors) errors="$a" ;;
+      cnfs:cognito) cognito=true issuer="$a" ;;
+      cnfs:tenanted) SMOKE_TENANTED=true ;;
     esac
   done <<< "$probe"
   [[ "$SMOKE_SLUG" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "no usable slug for the app (got '$SMOKE_SLUG')"
@@ -1013,7 +1040,7 @@ cmd_smoke() {
   local code
   code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$url/up" || true)"
   if [[ "$code" == 200 ]]; then _smoke_row /up ok "200 from $url"
-  elif [[ "$code" == 000 ]]; then _smoke_row /up fail "nothing at $url (pt server; --url)"
+  elif [[ "$code" == 000 ]]; then _smoke_row /up fail "nothing at $url (cnfs server; --url)"
   else _smoke_row /up fail "$code from $url/up, not 200"; fi
 
   # The sign-in redirect: to the issuer's host, never printing the URL (it carries state and PKCE).
@@ -1053,11 +1080,11 @@ cmd_smoke() {
   # added in this order once both are known.
   local before="" after="" err_state=wait err_row=""
   if [[ "$errors" != on ]]; then
-    err_row="fail${ANFS_US}error reporting is off in the app: no error_dsn (pt services)"
+    err_row="fail${ANFS_US}error reporting is off in the app: no error_dsn (cnfs services)"
   elif ! before="$(_smoke_glitchtip_count)"; then
-    err_row="fail${ANFS_US}GlitchTip did not answer (pcm exec glitchtip; pt services)"
+    err_row="fail${ANFS_US}GlitchTip did not answer (pcm exec glitchtip; cnfs services)"
   elif [[ "$before" == none ]]; then
-    err_row="fail${ANFS_US}no GlitchTip project partitia/$SMOKE_SLUG (pt services)"
+    err_row="fail${ANFS_US}no GlitchTip project partitia/$SMOKE_SLUG (cnfs services)"
   elif ! _smoke_rails "$SMOKE_ERROR" "$(date +%s)-$$" >/dev/null 2>&1; then
     err_row="fail${ANFS_US}bin/rails runner could not report the error"
   fi
@@ -1129,12 +1156,12 @@ cmd_path() {
 }
 
 cmd_cd() {
-  die "cd requires the partitia shell function (source ~/.config/sh/partitia.sh)"
+  die "cd requires the cnfs shell function (source ~/.config/sh/cnfs.sh)"
 }
 
 # What cli.sh asks for on a tab press (complete_<kind>): one candidate per line, quickly
 complete_app() {
-  local d home="$PARTITIA_APPS_HOME"
+  local d home="$CNFS_APPS_HOME"
   for d in "$home"/*/config/application.rb; do
     [[ -f "$d" ]] && { d="${d%/config/application.rb}"; echo "${d##*/}"; }
   done
@@ -1142,7 +1169,7 @@ complete_app() {
 }
 
 complete_recipe() {
-  _recipes "$PARTITIA_APPS_HOME"
+  _recipes "$CNFS_APPS_HOME"
   return 0
 }
 

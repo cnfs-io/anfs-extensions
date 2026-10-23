@@ -1,5 +1,5 @@
 ---
-# pt new multi <name>: a multi-tenant app on the partitia engines, the tenant from the subdomain
+# cnfs new multi <name>: a multi-tenant app on the partitia engines, the tenant from the subdomain
 # (*.localhost) (ROADMAP D5). Merged over partitia.yml; a <name>.yml beside the app is merged
 # over this.
 templates:

@@ -18,7 +18,7 @@ class Config
   def strict? = config[:strict] || false
 end
 
-# Other top-level keys (an app's `recipe:`) are for pt, not the templates
+# Other top-level keys (an app's `recipe:`) are for cnfs, not the templates
 def config_x = @config_x ||= Config.new(**config_values.slice(:config, :templates))
 
 def config_values
@@ -28,7 +28,7 @@ def config_values
 end
 
 # Answers, later ones winning: partitia.yml in each config path (an app's own records the recipe
-# it was made from), the recipe `pt new <recipe> <name>` names (PARTITIA_RECIPE), then <app>.yml
+# it was made from), the recipe `cnfs new <recipe> <name>` names (CNFS_RECIPE), then <app>.yml
 # beside the app
 def template_config_files
   @config_files ||= (
@@ -40,7 +40,7 @@ def template_config_files
 end
 
 def recipe_file
-  ENV["PARTITIA_RECIPE"].to_s.empty? ? nil : Pathname.new(ENV["PARTITIA_RECIPE"])
+  ENV["CNFS_RECIPE"].to_s.empty? ? nil : Pathname.new(ENV["CNFS_RECIPE"])
 end
 
 def template_config_paths

@@ -4,12 +4,12 @@ A repo's Ruby CI job, run on this machine in a throwaway Linux container: for ea
 directory, a frozen `bundle install`, `rspec` (when there is a `spec/`) and `bin/rubocop`.
 It answers "will CI pass?" before you push.
 
-It is a job, not a service: nothing to `pcm up`. partitia's `pt ci` is the usual way in; it reads
+It is a job, not a service: nothing to `pcm up`. `cnfs ci` is the usual way in; it reads
 the Ruby version and the gem list from the repo's `.github/workflows/ci.yml`:
 
 ```sh
-pt ci                 # every gem in the CI matrix
-pt ci iam cognito     # some of them
+cnfs ci               # every gem in the CI matrix
+cnfs ci iam cognito   # some of them
 ```
 
 By hand:
