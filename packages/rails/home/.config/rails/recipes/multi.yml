@@ -18,5 +18,5 @@ templates:
         install: :required
       rspec-rails:
         install: :required
-  # The UI (Phlex, RubyUI) is D7
+  # The UI (Phlex, RubyUI) is D9
   ui: false

@@ -86,15 +86,21 @@ def partitia_record_recipe
   YAML
 end
 
-# pt services stores the secrets pcm hands it in config/partitia_<engine>.local.yml
-# (PARTITIA_SECRETS_STORE=local): never committed, and ignored from the start so it leaves the app
-# clean
-def partitia_ignore_local_secrets
-  line = "/config/*.local.yml"
-  gitignore = File.join(destination_root, ".gitignore")
-  return if File.exist?(gitignore) && File.read(gitignore).lines.map(&:chomp).include?(line)
+# Secrets that must never be committed, ignored from the start so the app stays clean:
+# - config/partitia_<engine>.local.yml: what pt services stores (PARTITIA_SECRETS_STORE=local)
+# - config/credentials/*.key: per-environment credential keys (Rails ignores only /config/*.key)
+PARTITIA_IGNORED_SECRETS = {
+  "/config/*.local.yml" => "Secrets pt services stores (PARTITIA_SECRETS_STORE=local)",
+  "/config/credentials/*.key" => "Per-environment credential keys"
+}.freeze
 
-  append_to_file ".gitignore", "\n# Secrets pt services stores (PARTITIA_SECRETS_STORE=local)\n#{line}\n"
+def partitia_ignore_local_secrets
+  gitignore = File.join(destination_root, ".gitignore")
+  PARTITIA_IGNORED_SECRETS.each do |line, comment|
+    next if File.exist?(gitignore) && File.read(gitignore).lines.map(&:chomp).include?(line)
+
+    append_to_file ".gitignore", "\n# #{comment}\n#{line}\n"
+  end
 end
 
 # Seeds the platform database and the demo tenants (idempotent: db:seed runs on every apply)
