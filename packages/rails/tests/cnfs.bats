@@ -56,7 +56,7 @@ engine() {
   run "$CNFS" help
   [ "$status" -eq 0 ]
   [[ "$output" == *"template <list|apply>"* ]]
-  [[ "$output" == *"engine <new|check>"* ]]
+  [[ "$output" == *"engine <new|list|check>"* ]]
   [[ "$output" == *"services"* ]]
   [[ "$output" == *"smoke"* ]]
   run "$CNFS" bogus
@@ -463,6 +463,10 @@ check_repo() {
   cat > "$HOME/eng/good/partitia-good.gemspec" <<'EOF'
   spec.name = "partitia-good"
   spec.required_ruby_version = ">= 3.2"
+  spec.metadata["partitia.tenancy"] = "any"
+  spec.metadata["partitia.requires"] = "partitia-support"
+  spec.add_dependency "partitia-support"
+  spec.add_dependency "rails"
 EOF
   printf 'PLATFORMS\n  aarch64-linux-gnu\n  arm64-darwin\n  x86_64-linux-gnu\n\n' > "$HOME/eng/good/Gemfile.lock"
   echo "ActiveRecord::Migration.maintain_test_schema!" > "$HOME/eng/good/spec/rails_helper.rb"
@@ -471,7 +475,11 @@ EOF
   printf '%s\n' 'insert_into_file "f", "x", after: /y/, force: true' \
     'template "database.yml", "config/database.yml", force: true # §5: stock file only' \
     > "$HOME/eng/good/lib/generators/partitia/good/install/install_generator.rb"
-  touch "$HOME/eng/good/app/views/things/index.rb"
+  # Headless: a system page's template is the one views path a core gem may have
+  rm -rf "$HOME/eng/good/app/views/things"
+  mkdir -p "$HOME/eng/good/app/views/partitia/good/system" "$HOME/eng/good/app/controllers"
+  touch "$HOME/eng/good/app/views/.keep" "$HOME/eng/good/app/views/partitia/good/system/gone.html"
+  echo 'Partitia::Support::SystemPage.render(self, :gone)' > "$HOME/eng/good/app/controllers/gone_controller.rb"
 
   echo '  spec.name = "partitia-bad"' > "$HOME/eng/bad/partitia-bad.gemspec"
   printf 'PLATFORMS\n  arm64-darwin\n\n' > "$HOME/eng/bad/Gemfile.lock"
@@ -505,7 +513,9 @@ EOF
   [[ "$output" == *"bad"$'\t'"fail"$'\t'"§1 namespace"$'\t'"lib/partitia/bad/engine.rb is not in module Partitia::Bad"* ]]
   [[ "$output" == *"bad"$'\t'"fail"$'\t'"§3 registers"* ]]
   [[ "$output" == *"bad"$'\t'"fail"$'\t'"§5 install generator"* ]]
-  [[ "$output" == *"bad"$'\t'"warn"$'\t'"§8 views"* ]]
+  [[ "$output" == *"bad"$'\t'"fail"$'\t'"§8 headless"$'\t'"views in a core gem (app/views/things/index.html.erb)"* ]]
+  [[ "$output" == *"bad"$'\t'"fail"$'\t'"§9 catalog"$'\t'"spec.metadata[\"partitia.tenancy\"] is missing"* ]]
+  [[ "$output" != *"§8 views"* ]]
   [[ "$output" != *$'\t'"ok"$'\t'* ]]
   run "$CNFS" engine check
   [ "$status" -eq 1 ]
@@ -519,7 +529,7 @@ EOF
   local d="$HOME/eng/chat_room"
   printf 'jobs:\n  test:\n    strategy:\n      matrix:\n        gem: [ good, chat_room ]\n' > "$HOME/eng/.github/workflows/ci.yml"
   mkdir -p "$d/lib/appwork/chat_room" "$d/lib/generators/appwork/chat_room/install"
-  printf '  spec.name = "appwork-chat_room"\n  spec.required_ruby_version = ">= 3.2"\n' > "$d/appwork-chat_room.gemspec"
+  printf '  spec.name = "appwork-chat_room"\n  spec.required_ruby_version = ">= 3.2"\n  spec.metadata["partitia.tenancy"] = "any"\n' > "$d/appwork-chat_room.gemspec"
   cp "$HOME/eng/good/Gemfile.lock" "$d/Gemfile.lock"
   printf 'module Appwork::ChatRoom\n  class Engine < ::Rails::Engine\n    Partitia::Support.plugins << self\n  end\nend\n' > "$d/lib/appwork/chat_room/engine.rb"
   touch "$d/lib/generators/appwork/chat_room/install/install_generator.rb"
@@ -535,6 +545,140 @@ EOF
   run "$CNFS" engine check chat_room
   [ "$status" -eq 1 ]
   [[ "$output" == *"chat_room"$'\t'"fail"$'\t'"§1 gem name"$'\t'"no single <prefix>-chat_room.gemspec"* ]]
+}
+
+@test "engine check: core gems are headless (ADR 0008); ui gems and appwork's ship screens, ERB warned" {
+  check_repo
+  cd "$HOME/eng"
+  run "$CNFS" engine check good --all
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"good"$'\t'"ok"$'\t'"§8 headless"$'\t'"no views, layouts or front-end gems; system pages through Partitia::Support::SystemPage (1 file)"* ]]
+  # A layout, and front-end gems
+  mkdir -p good/app/views/layouts/partitia/good
+  touch good/app/views/layouts/partitia/good/application.html.erb
+  printf '  spec.add_dependency "turbo-rails"\n  spec.add_dependency("tailwindcss-rails", "~> 4")\n  spec.add_dependency "importmap-rails"\n' >> good/partitia-good.gemspec
+  run "$CNFS" engine check good
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"good"$'\t'"fail"$'\t'"§8 headless"$'\t'"a layout in a core gem (app/views/layouts/partitia/good/application.html.erb)"* ]]
+  [[ "$output" == *"good"$'\t'"fail"$'\t'"§8 headless"$'\t'"front-end gem dependencies in a core gem: turbo-rails tailwindcss-rails importmap-rails"* ]]
+  # A ui gem keeps its screens: ERB is a warning until D9, front-end gems are fine
+  mv good ui_kit
+  mkdir -p ui_kit/app/views/things && touch ui_kit/app/views/things/index.html.erb
+  mv ui_kit/partitia-good.gemspec ui_kit/partitia-ui_kit.gemspec
+  sed -i.bak 's/partitia-good/partitia-ui_kit/' ui_kit/partitia-ui_kit.gemspec
+  mv ui_kit/lib/partitia/good ui_kit/lib/partitia/ui_kit
+  sed -i.bak 's/Good/UiKit/' ui_kit/lib/partitia/ui_kit/engine.rb
+  printf 'jobs:\n  test:\n    strategy:\n      matrix:\n        gem: [ ui_kit ]\n' > .github/workflows/ci.yml
+  run "$CNFS" engine check ui_kit
+  [[ "$output" == *"ui_kit"$'\t'"warn"$'\t'"§8 views"$'\t'"ERB views ("*"Phlex once ui's installer exists (D9)"* ]]
+  [[ "$output" != *"§8 headless"* ]]
+  # appwork's engines ship screens by design (ADR 0008 §3)
+  mv ui_kit/partitia-ui_kit.gemspec ui_kit/appwork-ui_kit.gemspec
+  sed -i.bak 's/partitia-ui_kit/appwork-ui_kit/' ui_kit/appwork-ui_kit.gemspec
+  mkdir -p ui_kit/lib/appwork && mv ui_kit/lib/partitia/ui_kit ui_kit/lib/appwork/ui_kit
+  sed -i.bak 's/^module Partitia/module Appwork/' ui_kit/lib/appwork/ui_kit/engine.rb
+  run "$CNFS" engine check ui_kit
+  [[ "$output" == *"ui_kit"$'\t'"warn"$'\t'"§8 views"$'\t'"ERB views ("* ]]
+  [[ "$output" != *"§8 headless"* ]]
+}
+
+@test "engine check: the catalog in the gemspec agrees with its dependencies and migrations (§9)" {
+  check_repo
+  cd "$HOME/eng"
+  # A family dependency missing from partitia.requires
+  echo '  spec.add_dependency "appwork-okf"' >> good/partitia-good.gemspec
+  run "$CNFS" engine check good
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"good"$'\t'"fail"$'\t'"§9 catalog"$'\t'"partitia.requires lacks appwork-okf (gemspec dependencies)"* ]]
+  sed -i.bak 's/"partitia.requires"] = "partitia-support"/"partitia.requires"] = "partitia-support appwork-okf"/' good/partitia-good.gemspec
+  # Tables: db/migrate is the tenant plane
+  mkdir -p good/db/migrate
+  run "$CNFS" engine check good
+  [[ "$output" == *"good"$'\t'"fail"$'\t'"§9 catalog"$'\t'"partitia.tables is missing, and db/ has the tenant plane"* ]]
+  echo '  spec.metadata["partitia.tables"] = "tenant"' >> good/partitia-good.gemspec
+  run "$CNFS" engine check good --all
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"good"$'\t'"ok"$'\t'"§9 catalog"$'\t'"any-tenant, tables tenant"* ]]
+  # A bad tenancy
+  sed -i.bak 's/"partitia.tenancy"] = "any"/"partitia.tenancy"] = "both"/' good/partitia-good.gemspec
+  run "$CNFS" engine check good
+  [[ "$output" == *"good"$'\t'"fail"$'\t'"§9 catalog"$'\t'"spec.metadata[\"partitia.tenancy\"] is both: single, multi or any"* ]]
+}
+
+# A gem-local home ($HOME/gems) of made-up engines, and the shipped catalog.rb beside the templates
+catalog_home() {
+  local name meta
+  cp "$BATS_TEST_DIRNAME/../home/.config/rails/catalog.rb" "$TEMPLATES/catalog.rb"
+  export RUBY_LOCAL_GEMS_HOME="$HOME/gems"
+  for name in partitia-support partitia-tenanted appwork-okf appwork-odd; do
+    mkdir -p "$HOME/src/$name"
+    case "$name" in
+      partitia-support) meta='s.metadata["partitia.tenancy"] = "any"; s.metadata["partitia.provides"] = "config logging"' ;;
+      partitia-tenanted) meta='s.metadata["partitia.tenancy"] = "multi"; s.metadata["partitia.requires"] = "partitia-support"; s.metadata["partitia.tables"] = "global"' ;;
+      appwork-okf) meta='s.metadata["partitia.tenancy"] = "any"; s.metadata["partitia.requires"] = "partitia-support appwork-gone"' ;;
+      appwork-odd) meta='' ;;
+    esac
+    printf 'Gem::Specification.new do |s|\n  s.name = "%s"; s.version = "0.1"; s.summary = "x"; s.authors = ["x"]\n  %s\nend\n' "$name" "$meta" > "$HOME/src/$name/$name.gemspec"
+    mkdir -p "$HOME/gems"
+    ln -s "$HOME/src/$name" "$HOME/gems/$name"
+  done
+  mkdir -p "$HOME/src/partitia-tenanted/lib/generators/partitia/tenanted/install"
+  touch "$HOME/src/partitia-tenanted/lib/generators/partitia/tenanted/install/install_generator.rb"
+}
+
+@test "engine list is the catalog of the linked engines: ENGINE STATUS first; --json gives lists" {
+  command -v ruby >/dev/null || skip "no ruby"
+  catalog_home
+  run "$CNFS" engine list
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 4 ]
+  [[ "${lines[0]}" == "appwork-odd"$'\t'"uncatalogued"$'\t'* ]]
+  [[ "${lines[1]}" == "appwork-okf"$'\t'"invalid"$'\t'"any"$'\t'*"requires appwork-gone, which is not linked"* ]]
+  [[ "${lines[3]}" == "partitia-tenanted"$'\t'"ok"$'\t'"multi"$'\t'"global"$'\t'"partitia-support"$'\t'"-"$'\t'"-"$'\t'"-"$'\t'"partitia:tenanted:install"$'\t'* ]]
+  run env -u ANFS_TABLE "$CNFS" engine ls --json
+  [ "$status" -eq 0 ]
+  ruby -rjson -e 'j = JSON.parse(ARGV[0]); s = j.find { |e| e["engine"] == "partitia-support" }
+    exit 1 unless s["status"] == "ok" && s["provides"] == %w[config logging] && s["requires"] == [] && s["installer"].nil?' "$output"
+  # Nothing linked
+  RUBY_LOCAL_GEMS_HOME="$HOME/none" run "$CNFS" engine list
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"no partitia or appwork engines linked"* ]]
+}
+
+@test "the catalog resolver's unit tests pass (catalog_test.rb)" {
+  ruby -e 'require "minitest"' 2>/dev/null || skip "no ruby with minitest"
+  run ruby "$BATS_TEST_DIRNAME/catalog_test.rb"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *" 0 failures, 0 errors"* ]]
+}
+
+@test "new looks for recipes in CNFS_RECIPES_PATH first, then CNFS_APPS_HOME, then the shipped ones" {
+  mkdir -p "$TEMPLATES/recipes" "$HOME/tb/recipes" "$HOME/more"
+  echo shipped > "$TEMPLATES/recipes/single.yml"
+  echo shipped > "$TEMPLATES/recipes/multi.yml"
+  echo apps > "$HOME/apps/multi.yml"
+  echo testbed > "$HOME/tb/recipes/single.yml"
+  echo testbed > "$HOME/tb/recipes/sink.yml"
+  echo more > "$HOME/more/sink.yml"
+  export CNFS_APPS_HOME="$HOME/apps" CNFS_RECIPES_PATH="~/tb/recipes::$HOME/more"
+  run "$CNFS" new single one
+  [ "$status" -eq 0 ]
+  grep -qx "rails new one (recipe $HOME/tb/recipes/single.yml)" "$CALLS"
+  run "$CNFS" new sink two
+  grep -qx "rails new two (recipe $HOME/tb/recipes/sink.yml)" "$CALLS"
+  run "$CNFS" new multi three
+  grep -qx "rails new three (recipe $HOME/apps/multi.yml)" "$CALLS"
+  run "$CNFS" new nope four
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"(there are: single sink multi)"* ]]
+  # list shows the path's recipes not made yet; completion offers them
+  run "$CNFS" list
+  [[ "$output" == *"sink"$'\t'"not created"$'\t'"~/tb/recipes/sink.yml"* ]]
+  # Unset: as before
+  unset CNFS_RECIPES_PATH
+  run "$CNFS" new single five
+  grep -qx "rails new five (recipe $TEMPLATES/recipes/single.yml)" "$CALLS"
 }
 
 @test "template apply runs app:template in the app with the template's path" {

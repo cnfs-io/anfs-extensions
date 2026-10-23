@@ -3,9 +3,11 @@
 # families on it, e.g. appwork)
 #
 # Apps are made by `rails new` with the templates in ~/.config/rails (railsrc applies them). A
-# recipe is the templates' answers: `new <recipe> <name>` takes <recipe>.yml from CNFS_APPS_HOME
-# or ~/.config/rails/recipes (single, multi), and <name>.yml beside the app is read too. Engines
-# are `rails plugin new` with the same templates.
+# recipe is the templates' answers: `new <recipe> <name>` takes <recipe>.yml from the first of
+# CNFS_RECIPES_PATH's dirs, CNFS_APPS_HOME and ~/.config/rails/recipes (single, multi) that has it,
+# and <name>.yml beside the app is read too. The recipe names engines; the engine catalog
+# (~/.config/rails/catalog.rb, over the engines' gemspec metadata) resolves the rest. Engines are
+# `rails plugin new` with the same templates.
 set -euo pipefail
 # A job's copy of this tool runs instead when ANFS_WORK names one (lib/anfs/work.sh)
 [ -z "${ANFS_WORK:-}" ] || [ ! -f "$HOME/.local/lib/anfs/work.sh" ] || . "$HOME/.local/lib/anfs/work.sh"
@@ -36,6 +38,7 @@ if [[ -f "$ANFS_LIB_DIR/config.sh" ]]; then source "$ANFS_LIB_DIR/config.sh"; fi
 
 anfs_tool_paths cnfs
 : "${CNFS_APPS_HOME:=$CNFS_DATA_HOME/apps}"
+: "${CNFS_RECIPES_PATH:=}"
 : "${CNFS_BIND:=0.0.0.0}"
 : "${CNFS_HOST:=localhost}"
 : "${CNFS_PORT:=3000}"
@@ -49,13 +52,15 @@ EX_UNAVAIL=69
 CLI_TOOL=cnfs
 
 cli_cmd new "Create a Rails app in CNFS_APPS_HOME with the templates. The recipe
-answers them: <recipe>.yml in CNFS_APPS_HOME, else ~/.config/rails/recipes (single,
-multi: the partitia engines, wired), and <name>.yml beside the app; a <name>.sh there
-runs instead of rails new. Other options go on to rails new" \
+answers them: <recipe>.yml in CNFS_RECIPES_PATH's dirs, else CNFS_APPS_HOME, else
+~/.config/rails/recipes (single, multi: the partitia engines, wired), and <name>.yml
+beside the app; a <name>.sh there runs instead of rails new. Other options go on to
+rails new" \
   --opt "-f --force: Replace an app that is already there" \
   --passthrough --arg "[recipe]" --arg "name"
-cli_cmd list "Apps in CNFS_APPS_HOME, and recipes not made yet: APP STATUS RECIPE PATH
-(RECIPE: what the app was made from, recorded in its partitia.yml, else <name>.yml)" \
+cli_cmd list "Apps in CNFS_APPS_HOME, and recipes not made yet (there and in
+CNFS_RECIPES_PATH): APP STATUS RECIPE PATH (RECIPE: what the app was made from, recorded
+in its partitia.yml, else <name>.yml)" \
   --alias ls
 cli_cmd path "Print an app's dir; without one, the other end of an engine and its dummy
 (the dummy from anywhere in the engine, the engine from anywhere in the dummy)" \
@@ -90,6 +95,12 @@ current dir, with the templates. Other options go on to rails plugin new" \
   --opt "--full: Full but not mountable (no isolate_namespace)" \
   --opt "--plain: Neither full nor mountable, no dummy" \
   --passthrough --arg "name"
+cli_cmd "engine list" "The engine catalog: every gem-local-linked partitia and appwork
+engine and its gemspec metadata (partitia.requires, tenancy, tables, provides,
+install_after, services, notes), what recipes resolve against: ENGINE STATUS TENANCY
+TABLES REQUIRES INSTALL_AFTER PROVIDES SERVICES INSTALLER NOTES DIR (STATUS ok, invalid:
+NOTES says why, or uncatalogued: no partitia.tenancy)" \
+  --alias ls
 cli_cmd "engine check" "Check the repo's gems against the engine contract (partitia's
 ARCHITECTURE.md), in any engine family (partitia, appwork: the prefix is each gem's
 <prefix>-<dir>.gemspec): GEM STATUS CHECK DETAIL, what failed or warns (--all: every
@@ -115,6 +126,9 @@ Settings (~/.config/cnfs/cnfs.env documents them; this machine's in cnfs.local.e
 the environment wins):
   CNFS_APPS_HOME      Where apps are made and their recipes are
                       (default ~/.local/share/cnfs/apps)
+  CNFS_RECIPES_PATH   More dirs of recipes, colon-separated, looked in first
+                      (e.g. a testbed's recipes/); then CNFS_APPS_HOME, then
+                      the shipped ones (~/.config/rails/recipes)
   CNFS_BIND           The address the server binds (default 0.0.0.0)
   CNFS_HOST           The host the browser reaches the app and Authentik on
                       (default localhost; the server's IP for a browser on
@@ -194,21 +208,44 @@ _port_free() {
   ! (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
 }
 
-# A recipe by name: <recipe>.yml in the apps dir $1, else the shipped one beside the templates
-_recipe_path() {
-  local f
-  for f in "$1/$2.yml" "$RAILS_TEMPLATES_HOME/recipes/$2.yml"; do
-    [[ -f "$f" ]] && { echo "$f"; return 0; }
+# CNFS_RECIPES_PATH's dirs, one a line, each leading ~/ expanded (the config files expand only
+# the value's first)
+_recipes_path_dirs() {
+  local d
+  local -a dirs=()
+  IFS=: read -ra dirs <<< "$CNFS_RECIPES_PATH"
+  for d in ${dirs[@]+"${dirs[@]}"}; do
+    [[ -n "$d" ]] || continue
+    [[ "$d" != "~" && "$d" != "~/"* ]] || d="$HOME${d#\~}"
+    echo "$d"
   done
+}
+
+# Where recipes are looked up, in order: CNFS_RECIPES_PATH's dirs, the apps dir $1, the shipped
+# ones beside the templates
+_recipe_dirs() {
+  _recipes_path_dirs
+  echo "$1"
+  echo "$RAILS_TEMPLATES_HOME/recipes"
+}
+
+# A recipe by name: the first <recipe>.yml in the recipe dirs (apps dir $1)
+_recipe_path() {
+  local d
+  while IFS= read -r d; do
+    [[ -f "$d/$2.yml" ]] && { echo "$d/$2.yml"; return 0; }
+  done < <(_recipe_dirs "$1")
   return 1
 }
 
-# The recipes there are: the apps dir's <name>.yml, then the shipped ones
+# The recipes there are, in lookup order, each name once
 _recipes() {
-  local f
-  for f in "$1"/*.yml "$RAILS_TEMPLATES_HOME"/recipes/*.yml; do
-    [[ -f "$f" ]] && { f="${f##*/}"; echo "${f%.yml}"; }
-  done | awk '!seen[$0]++'
+  local d f
+  while IFS= read -r d; do
+    for f in "$d"/*.yml; do
+      [[ -f "$f" ]] && { f="${f##*/}"; echo "${f%.yml}"; }
+    done
+  done < <(_recipe_dirs "$1") | awk '!seen[$0]++'
 }
 
 # new [recipe] name [rails new options]: a second word that is not an option makes the first
@@ -257,7 +294,9 @@ cmd_list() {
   local -A names=()
   home="$(_apps_home)"
 
-  for f in "$home"/*/config/application.rb "$home"/*.yml "$home"/*.sh; do
+  local -a path_recipes=()
+  while IFS= read -r f; do path_recipes+=("$f"/*.yml); done < <(_recipes_path_dirs)
+  for f in "$home"/*/config/application.rb "$home"/*.yml "$home"/*.sh ${path_recipes[@]+"${path_recipes[@]}"}; do
     [[ -f "$f" ]] || continue
     case "$f" in
       */config/application.rb) name="${f%/config/application.rb}"; name="${name##*/}" ;;
@@ -274,6 +313,12 @@ cmd_list() {
     [[ -n "$recipe" ]] || for f in "$home/$name.sh" "$home/$name.yml"; do
       [[ -f "$f" ]] && { recipe="$f"; break; }
     done
+    # A recipe in CNFS_RECIPES_PATH of the same name
+    if [[ -z "$recipe" ]]; then
+      while IFS= read -r f; do
+        [[ -f "$f/$name.yml" ]] && { recipe="$f/$name.yml"; break; }
+      done < <(_recipes_path_dirs)
+    fi
     if [[ -f "$home/$name/config/application.rb" ]]; then
       status=created path="$home/$name"
     else
@@ -452,13 +497,87 @@ _check_gem() {
     else
       _check fail "§5 install generator" "no lib/generators/$prefix/$name/install/install_generator.rb"
     fi
-    f="$(find "$dir/app/views" -name '*.erb' ! -path '*/layouts/*' 2>/dev/null | head -n 1 || true)"
-    if [[ -n "$f" ]]; then
-      _check warn "§8 views" "ERB views (${f#"$dir/"}…): Phlex once ui's installer exists (D9)"
-    else
-      _check ok "§8 views"
+    # Screens: partitia's ui gems and appwork's engines have them (ADR 0008 §3); ERB until D9
+    if ! _check_core "$prefix" "$name"; then
+      f="$(find "$dir/app/views" -name '*.erb' ! -path '*/layouts/*' 2>/dev/null | head -n 1 || true)"
+      if [[ -n "$f" ]]; then
+        _check warn "§8 views" "ERB views (${f#"$dir/"}…): Phlex once ui's installer exists (D9)"
+      else
+        _check ok "§8 views"
+      fi
     fi
   fi
+  # A core gem is headless, engine or railtie
+  ! _check_core "$prefix" "$name" || _check_headless "$dir" "$prefix" "$name" "$spec"
+  _check_catalog "$dir" "$spec"
+}
+
+# partitia's core gems: every partitia gem but the ui ones (ADR 0008). appwork's engines ship
+# screens by design (ADR 0008 §3), so the headless rule is not theirs.
+_check_core() {
+  [[ "$1" == partitia && "$2" != ui* ]]
+}
+
+# §8, ADR 0008: a core gem ships no views, no layouts and no front-end gem dependency. Exempt:
+# protocol flows (controllers that redirect; no views) and system pages, which
+# Partitia::Support::SystemPage renders from i18n with no view file; a plain-HTML template a system
+# page needs goes under app/views/<prefix>/<name>/system/, the one views path allowed.
+CHECK_FRONTEND_GEMS='turbo|stimulus|importmap|tailwind|jsbundling|cssbundling'
+_check_headless() {
+  local dir="$1" prefix="$2" name="$3" spec="$4" views deps pages
+  views="$(cd "$dir" 2>/dev/null && find app/views -type f ! -name .keep ! -path "app/views/$prefix/$name/system/*" 2>/dev/null | sort || true)"
+  deps="$(sed -nE "s/^[[:space:]]*spec\.add_(runtime_)?dependency[[:space:]]*\(?[[:space:]]*[\"']([^\"']+)[\"'].*/\2/p" "$spec" |
+    grep -E "^($CHECK_FRONTEND_GEMS)" | paste -sd' ' - || true)"
+  if [[ -n "$views" && "$views" == *app/views/layouts/* ]]; then
+    _check fail "§8 headless" "a layout in a core gem ($(grep -m1 app/views/layouts/ <<< "$views")): the shell and layouts are partitia-ui's and the app's"
+  elif [[ -n "$views" ]]; then
+    _check fail "§8 headless" "views in a core gem ($(head -n 1 <<< "$views")$( [[ $(wc -l <<< "$views") -le 1 ]] || echo "…")): screens are partitia-ui's; system pages go through Partitia::Support::SystemPage"
+  fi
+  if [[ -n "$deps" ]]; then
+    _check fail "§8 headless" "front-end gem dependencies in a core gem: $deps"
+  fi
+  if [[ -z "$views" && -z "$deps" ]]; then
+    pages="$(grep -rlE 'Partitia::Support::SystemPage|SystemPage\.render' "$dir/app" "$dir/lib" 2>/dev/null | wc -l | tr -d ' ' || true)"
+    case "$pages" in
+      ""|0) pages="" ;;
+      1) pages="; system pages through Partitia::Support::SystemPage (1 file)" ;;
+      *) pages="; system pages through Partitia::Support::SystemPage ($pages files)" ;;
+    esac
+    _check ok "§8 headless" "no views, layouts or front-end gems$pages"
+  fi
+}
+
+# A gemspec's spec.metadata["partitia.<key>"] (a one-line string literal)
+_gemspec_meta() {
+  sed -nE "s/^[[:space:]]*spec\.metadata\[[\"']partitia\.$2[\"']\][[:space:]]*=[[:space:]]*[\"']([^\"']*)[\"'].*/\1/p" "$1" | head -n 1
+}
+
+# §9: the engine catalog in the gemspec (partitia.tenancy, .requires, .tables), what the recipe
+# resolver reads
+_check_catalog() {
+  local dir="$1" spec="$2" tenancy requires tables deps dep missing="" want=""
+  tenancy="$(_gemspec_meta "$spec" tenancy)" requires=" $(_gemspec_meta "$spec" requires) " tables="$(_gemspec_meta "$spec" tables)"
+  if [[ ! "$tenancy" =~ ^(single|multi|any)$ ]]; then
+    _check fail "§9 catalog" "spec.metadata[\"partitia.tenancy\"] is ${tenancy:-missing}: single, multi or any"
+    return 0
+  fi
+  # Every engine of the families it depends on is one it requires
+  deps="$(sed -nE "s/^[[:space:]]*spec\.add_(runtime_)?dependency[[:space:]]*\(?[[:space:]]*[\"']((partitia|appwork)-[a-z0-9_]+)[\"'].*/\2/p" "$spec")"
+  for dep in $deps; do [[ "$requires" == *" $dep "* ]] || missing+=" $dep"; done
+  if [[ -n "$missing" ]]; then
+    _check fail "§9 catalog" "partitia.requires lacks${missing} (gemspec dependencies)"
+    return 0
+  fi
+  # partitia.tables says where its migrations go: db/migrate is the tenant plane, db/global_migrate the global one
+  [[ ! -d "$dir/db/migrate" ]] || want+=" tenant"
+  [[ ! -d "$dir/db/global_migrate" ]] || want+=" global"
+  local have=" ${tables:-none} " t
+  for t in $want; do [[ "$have" == *" $t "* ]] || { _check fail "§9 catalog" "partitia.tables is ${tables:-missing}, and db/ has the${want} plane"; return 0; }; done
+  if [[ -z "$want" && "$have" != " none " ]]; then
+    _check fail "§9 catalog" "partitia.tables is $tables, and there is no db/migrate or db/global_migrate"
+    return 0
+  fi
+  _check ok "§9 catalog" "$tenancy-tenant, tables ${tables:-none}"
 }
 
 cmd_engine_check() {
@@ -493,6 +612,20 @@ cmd_engine_check() {
     anfs_info "Every check passes (${#dirs[@]} gems)"
   fi
   [[ $CHECK_FAILED -eq 0 ]] || exit 1
+}
+
+# The catalog, from the engines' gemspecs through gem-local's links (catalog.rb beside the
+# templates, which the partitia template resolves recipes with)
+cmd_engine_list() {
+  local catalog="$RAILS_TEMPLATES_HOME/catalog.rb" rows
+  [[ -f "$catalog" ]] || anfs_fail "$EX_UNAVAIL" "no $(anfs_display "$catalog") (ppm install cnfs/rails)"
+  command -v ruby >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "ruby is not installed"
+  rows="$(ruby "$catalog" list)" || die "the engine catalog could not be read ($(anfs_display "$catalog") list)"
+  [[ -z "$rows" ]] || rows+=$'\n'
+  printf '%s' "$rows" | anfs_table "ENGINE STATUS TENANCY TABLES REQUIRES INSTALL_AFTER PROVIDES SERVICES INSTALLER NOTES DIR" \
+    "engine status tenancy tables[] requires[] install_after[] provides[] services[] installer notes dir"
+  [[ -n "$rows" ]] || anfs_json_on ||
+    warn "no partitia or appwork engines linked in $(anfs_display "${RUBY_LOCAL_GEMS_HOME:-$XDG_DATA_HOME/gems}") (gem-local build)"
 }
 
 # A template by name: templates/<name>.rb, else <name>.rb beside them (main)
