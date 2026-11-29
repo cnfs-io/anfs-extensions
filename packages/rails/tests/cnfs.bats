@@ -55,8 +55,9 @@ engine() {
 @test "help lists the commands, and an unknown one is a usage error" {
   run "$CNFS" help
   [ "$status" -eq 0 ]
-  [[ "$output" == *"template <list|apply>"* ]]
-  [[ "$output" == *"engine <new|list|check>"* ]]
+  [[ "$output" == *"Commands:"* ]]
+  [[ "$output" == *"  engine "*"Rails engines"* ]]
+  [[ "$output" == *"  template "*"The Rails templates"* ]]
   [[ "$output" == *"services"* ]]
   [[ "$output" == *"smoke"* ]]
   run "$CNFS" bogus
@@ -267,6 +268,44 @@ EOF
   [[ "$output" == *"no apps or recipes in ~/apps/notes"* ]]
 }
 
+@test "list takes the list flags: patterns, --<key>, --sort, --columns; a status is coloured" {
+  mkdir -p "$HOME/apps/demo/config" "$HOME/apps/single/config"
+  touch "$HOME/apps/demo/config/application.rb" "$HOME/apps/single/config/application.rb"
+  echo "config: {}" > "$HOME/apps/multi.yml"
+  export CNFS_APPS_HOME="$HOME/apps"
+  run "$CNFS" list 'd*' 'm*'
+  [ "${#lines[@]}" -eq 2 ]
+  [[ "${lines[0]}" == demo$'\t'* && "${lines[1]}" == multi$'\t'* ]]
+  run "$CNFS" list --status=created --sort=-app --columns=app,path
+  [ "$output" = "single"$'\t'"~/apps/single"$'\n'"demo"$'\t'"~/apps/demo" ]
+  run "$CNFS" list --status='^created'
+  [ "$output" = "multi"$'\t'"not created"$'\t'"~/apps/multi.yml"$'\t'"-" ]
+  run "$CNFS" list --bogus=x
+  [ "$status" -eq 64 ]
+  ANFS_TABLE=aligned ANFS_COLOR=1 run "$CNFS" list demo
+  [[ "$output" == *$'\e[32mcreated'* ]]
+}
+
+@test "every list declares its table; every summary is one line under 72 characters" {
+  run "$CNFS" __tables
+  [ "$status" -eq 0 ]
+  local t
+  for t in list "engine list" "engine check" "template list" services smoke ci; do
+    [[ "$output" == *"$t"$'\0'* ]] || { echo "no --table: $t"; return 1; }
+  done
+  # A summary's first line stands alone; its details come after a blank line
+  local rec first rest n=0
+  while IFS= read -r -d '' rec; do
+    rec="${rec#*$'\t'}" first="${rec%%$'\n'*}" rest="${rec#"$first"}"
+    [[ ${#first} -lt 72 && ( -z "$rest" || "$rest" == $'\n\n'* ) ]] || { echo "summary: $rec"; return 1; }
+    n=$((n + 1))
+  done < <("$CNFS" __summaries)
+  [ "$n" -gt 15 ]
+  run "$CNFS" --version
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ [0-9]+\.[0-9]+\.[0-9]+ ]]
+}
+
 @test "list shows the recipe an app recorded in its partitia.yml" {
   mkdir -p "$TEMPLATES/recipes" "$HOME/apps/one/config" "$HOME/apps/two/config" "$HOME/apps/three/config"
   echo "templates: {}" > "$TEMPLATES/recipes/multi.yml"
@@ -422,7 +461,12 @@ EOF
   [ "$(cat "$CALLS")" = "pcm run ruby-ci -- ruby-ci two src=$HOME/repo tag=4.0.7" ]
   run "$CNFS" ci three
   [ "$status" -eq 64 ]
-  [[ "$output" == *"three is not in the CI matrix (one two)"* ]]
+  [[ "$output" == *"three matches no gem in the CI matrix (one two)"* ]]
+  # Patterns are globs over the matrix
+  : > "$CALLS"
+  PCM_ROWS='one\tpassed\t-\tno offenses\n' run "$CNFS" ci 'o*'
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "pcm run ruby-ci -- ruby-ci one src=$HOME/repo tag=4.0.7" ]
 }
 
 @test "ci shows the rows and exits 1 when a gem failed; fails plainly when nothing ran" {
@@ -522,6 +566,13 @@ EOF
   [[ "$output" != *"good"* ]]
   run "$CNFS" engine check nope
   [ "$status" -eq 64 ]
+  [[ "$output" == *"nope matches no gem dir (bad good)"* ]]
+  # Patterns are globs; the list flags filter the rows
+  run "$CNFS" engine check 'g*' --all --check='§3*'
+  [ "$status" -eq 0 ]
+  [ "$output" = "good"$'\t'"ok"$'\t'"§3 registers"$'\t'"-" ]
+  run "$CNFS" engine check --status=warn
+  [[ "$output" != *$'\t'"fail"$'\t'* ]]
 }
 
 @test "engine check takes the family's prefix from each gem's gemspec (appwork's, partitia's)" {
@@ -634,7 +685,10 @@ catalog_home() {
   [ "${#lines[@]}" -eq 4 ]
   [[ "${lines[0]}" == "appwork-odd"$'\t'"uncatalogued"$'\t'* ]]
   [[ "${lines[1]}" == "appwork-okf"$'\t'"invalid"$'\t'"any"$'\t'*"requires appwork-gone, which is not linked"* ]]
-  [[ "${lines[3]}" == "partitia-tenanted"$'\t'"ok"$'\t'"multi"$'\t'"global"$'\t'"partitia-support"$'\t'"-"$'\t'"-"$'\t'"-"$'\t'"partitia:tenanted:install"$'\t'* ]]
+  [[ "${lines[3]}" == "partitia-tenanted"$'\t'"ok"$'\t'"multi"$'\t'"global"$'\t'"partitia-support"$'\t'"-"$'\t'"-"$'\t'* ]]
+  # install_after, installer and dir are --json's, and --columns'
+  run "$CNFS" engine list partitia-tenanted --columns=engine,installer
+  [ "$output" = "partitia-tenanted"$'\t'"partitia:tenanted:install" ]
   run env -u ANFS_TABLE "$CNFS" engine ls --json
   [ "$status" -eq 0 ]
   ruby -rjson -e 'j = JSON.parse(ARGV[0]); s = j.find { |e| e["engine"] == "partitia-support" }

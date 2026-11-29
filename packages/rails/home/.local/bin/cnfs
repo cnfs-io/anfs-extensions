@@ -49,71 +49,129 @@ RAILS_TEMPLATES_HOME="$XDG_CONFIG_HOME/rails"
 
 EX_UNAVAIL=69
 
+# shellcheck disable=SC2034 # read by cli.sh
 CLI_TOOL=cnfs
+# Help in sections, coloured on a terminal (cli.sh's HELP STYLES)
+# shellcheck disable=SC2034 # read by cli.sh
+CLI_HELP_STYLE=sections
+# The version is the package's (cli.sh reads package.yml, the file the push hook bumps)
+cli_package_version
+# The STATUS words of cnfs's lists, coloured on a terminal (table.sh): done is green, broken red,
+# a gap yellow, nothing to do dim
+# shellcheck disable=SC2034 # read by table.sh
+ANFS_TABLE_TONES="ok=32 created=32 passed=32 provisioned=32 configured=32 not_created=2
+deprovisioned=2 skip=2 warn=33 uncatalogued=33 unsupported=33 fail=31 failed=31 invalid=31
+mismatch=31 missing=31"
 
-cli_cmd new "Create a Rails app in CNFS_APPS_HOME with the templates. The recipe
-answers them: <recipe>.yml in CNFS_RECIPES_PATH's dirs, else CNFS_APPS_HOME, else
-~/.config/rails/recipes (single, multi: the partitia engines, wired), and <name>.yml
-beside the app; a <name>.sh there runs instead of rails new. Other options go on to
-rails new" \
+_app=(--arg "[app]: An app in CNFS_APPS_HOME (default: the one you are in)")
+
+cli_cmd new "Create a Rails app in CNFS_APPS_HOME from a recipe
+
+The recipe answers the templates (~/.config/rails): <recipe>.yml in CNFS_RECIPES_PATH's dirs,
+else CNFS_APPS_HOME, else ~/.config/rails/recipes (single, multi: the partitia engines, wired),
+and <name>.yml beside the app; a <name>.sh there runs instead of rails new. Options cnfs does
+not know go on to rails new." \
   --opt "-f --force: Replace an app that is already there" \
-  --passthrough --arg "[recipe]" --arg "name"
-cli_cmd list "Apps in CNFS_APPS_HOME, and recipes not made yet (there and in
-CNFS_RECIPES_PATH): APP STATUS RECIPE PATH (RECIPE: what the app was made from, recorded
-in its partitia.yml, else <name>.yml)" \
-  --alias ls
-cli_cmd path "Print an app's dir; without one, the other end of an engine and its dummy
-(the dummy from anywhere in the engine, the engine from anywhere in the dummy)" \
-  --arg "[app]"
-cli_cmd cd "Change to what path prints (requires ~/.config/sh/cnfs.sh)" --arg "[app]"
-cli_cmd server "Run the app (or an engine's dummy) on CNFS_BIND, through bin/dev when
-there is one; without a port, the first free one from CNFS_PORT" \
-  --alias s --arg "[port]"
-cli_cmd log "Follow the app's log: development, test or production (a prefix will do)" \
-  --arg "[env]"
-cli_cmd services "Provision the pcm services the app's engines declare (gemspec metadata
-partitia.services), through pcm provision: SERVICE STATUS DETAIL. Secrets go to
-CNFS_SECRETS_STORE, never to the screen. Exit 1 if any failed or disagree" \
-  --opt "--down: Deprovision them instead (pcm deprovision; starts nothing)" --arg "[app]"
-cli_cmd smoke "The D6 acceptance, cheap, against the app as served (cnfs services ran, cnfs server
-is serving it): /up, /auth/login to the IdP, a forced error in GlitchTip, a trace in Tempo:
-CHECK STATUS DETAIL. Exit 1 if any fail" \
+  --passthrough \
+  --arg "[recipe]: A recipe's name (cnfs list shows those not made yet)" \
+  --arg "name: The app's directory in CNFS_APPS_HOME" \
+  --example "cnfs new single blog" \
+  --example "cnfs new mygtd  # mygtd.yml is the recipe"
+cli_cmd list "The apps, and the recipes not made yet
+
+STATUS created, or not created (a recipe in CNFS_APPS_HOME or CNFS_RECIPES_PATH with no app).
+RECIPE is what the app was made from: recorded in its partitia.yml, else <name>.yml." \
+  --alias ls \
+  --table "APP:app STATUS:status RECIPE:recipe PATH:path" \
+  --example "cnfs list --status=created" \
+  --example "cnfs ls 'test*' --json"
+cli_cmd path "Print an app's dir, or an engine's dummy (and back)
+
+Without an app: in an engine, its dummy (spec/dummy); in the dummy, the engine." "${_app[@]}"
+cli_cmd cd "Change to what path prints (needs ~/.config/sh/cnfs.sh)" "${_app[@]}"
+cli_cmd server "Run the app, or an engine's dummy, on CNFS_BIND
+
+Through bin/dev when there is one, under fnox exec when the app has a fnox.toml. Without a
+port, the first free one from CNFS_PORT." \
+  --alias s --arg "[port]: The port (default: the first free one from CNFS_PORT)" \
+  --example "cnfs server" \
+  --example "cnfs s 3100"
+cli_cmd log "Follow the app's log" \
+  --arg "[env]: development (default), test or production; a prefix will do" \
+  --example "cnfs log p  # production"
+cli_cmd services "Provision the pcm services the app's engines declare
+
+The engines' gemspec metadata partitia.services, through pcm provision. Secrets go to
+CNFS_SECRETS_STORE, never to the screen. Exit 1 if any failed or disagree." \
+  --opt "--down: Deprovision them instead (pcm deprovision; starts nothing)" "${_app[@]}" \
+  --table "SERVICE:service STATUS:status DETAIL:detail" \
+  --example "cnfs services" \
+  --example "cnfs services --down"
+cli_cmd smoke "Check the app as served: sign-in, errors and traces
+
+The D6 acceptance, cheap (cnfs services ran, cnfs server is serving it): /up, /auth/login to
+the IdP, a forced error in GlitchTip, a trace in Tempo. Exit 1 if any fail." \
   --opt "--url URL: The app's base URL (default http://CNFS_HOST:CNFS_PORT)" \
   --opt "--timeout SECONDS: How long to wait for GlitchTip and Tempo (default CNFS_SMOKE_TIMEOUT)" \
-  --opt "--login: Also sign in through Authentik, headless, as its bootstrap admin (akadmin), to the app's /me (claims an unclaimed root with its bootstrap link token). Row login" \
-  --opt "--host HOST: Where the login redirect is checked and --login signs in (default the --url host): a tenant's, e.g. acme.localhost, in a multi-tenant app, whose apex is no sign-in (a 404)" \
-  --arg "[app]"
-cli_cmd bootstrap "The first sign-in: bin/rails partitia:iam:bootstrap with the app's address
-(URL=http://CNFS_HOST:CNFS_PORT, a tenant's with --tenant), which prints ROOT=, and while root
-is unclaimed LINK_TOKEN= and LOGIN_URL=, the URL to sign in once at (a secret: single use)" \
+  --opt "--login: Also sign in through Authentik, headless, as its bootstrap admin, to /me" \
+  --opt "--host HOST: Where the redirect is checked and --login signs in (a tenant's)" \
+  "${_app[@]}" \
+  --table "CHECK:check STATUS:status DETAIL:detail" \
+  --example "cnfs smoke --login" \
+  --example "cnfs smoke --host acme.localhost  # a multi-tenant app's tenant" \
+  --example "cnfs smoke --status=^ok  # only what did not pass"
+cli_cmd bootstrap "The first sign-in: the root principal and its one-time link
+
+bin/rails partitia:iam:bootstrap with the app's address (URL=http://CNFS_HOST:CNFS_PORT, a
+tenant's with --tenant). It prints ROOT=, and while root is unclaimed LINK_TOKEN= and LOGIN_URL=,
+the URL to sign in once at (a secret: single use)." \
   --opt "--tenant SUBDOMAIN: A multi-tenant app's tenant (platform: the platform database)" \
-  --opt "--url URL: The app's base URL the browser uses (default http://CNFS_HOST:CNFS_PORT, the tenant's subdomain on it)" \
-  --arg "[app]"
-cli_group engine "Rails engines"
-cli_cmd "engine new" "Create a mountable engine with an RSpec dummy (spec/dummy) in the
-current dir, with the templates. Other options go on to rails plugin new" \
+  --opt "--url URL: The app's base URL the browser uses (default http://CNFS_HOST:CNFS_PORT)" \
+  "${_app[@]}" \
+  --example "cnfs bootstrap" \
+  --example "cnfs bootstrap --tenant acme"
+cli_cmd ci "Run what the repo's CI runs, in a throwaway Linux container
+
+.github/workflows/ci.yml's RUBY_VERSION and gem matrix, in pcm's ruby-ci. Only committed work is
+tested, as in CI. Patterns pick gems from the matrix (default: all of it)." \
+  --table "GEM:gem STATUS:status SPECS:specs LINT:lint" \
+  --example "cnfs ci" \
+  --example "cnfs ci 'iam*' cognito"
+cli_group engine "Rails engines: make them, the catalog, the contract"
+cli_cmd "engine new" "Create a mountable engine with an RSpec dummy
+
+In the current dir, with the templates; the dummy is spec/dummy. Options cnfs does not know go
+on to rails plugin new." \
   --opt "--full: Full but not mountable (no isolate_namespace)" \
   --opt "--plain: Neither full nor mountable, no dummy" \
-  --passthrough --arg "name"
-cli_cmd "engine list" "The engine catalog: every gem-local-linked partitia and appwork
-engine and its gemspec metadata (partitia.requires, tenancy, tables, provides,
-install_after, services, notes), what recipes resolve against: ENGINE STATUS TENANCY
-TABLES REQUIRES INSTALL_AFTER PROVIDES SERVICES INSTALLER NOTES DIR (STATUS ok, invalid:
-NOTES says why, or uncatalogued: no partitia.tenancy)" \
-  --alias ls
-cli_cmd "engine check" "Check the repo's gems against the engine contract (partitia's
-ARCHITECTURE.md), in any engine family (partitia, appwork: the prefix is each gem's
-<prefix>-<dir>.gemspec): GEM STATUS CHECK DETAIL, what failed or warns (--all: every
-check). Exit 1 if any fail" \
-  --opt "-a --all: Also list the checks that pass" --arg "[gem...]"
-cli_cmd ci "Run what the repo's CI runs (.github/workflows/ci.yml: its RUBY_VERSION and gem
-matrix) in a throwaway Linux container (pcm's ruby-ci): GEM STATUS SPECS LINT. Only
-committed work is tested, as in CI" \
-  --arg "[gem...]"
+  --passthrough --arg "name: The gem's name (appwork-crm)" \
+  --example "cnfs engine new appwork-crm"
+cli_cmd "engine list" "The engine catalog: what recipes resolve against
+
+Every gem-local-linked partitia and appwork engine and its gemspec metadata (partitia.requires,
+tenancy, tables, provides, install_after, services, notes). STATUS ok, invalid (NOTES says why)
+or uncatalogued (no partitia.tenancy). --json and --columns add install_after, installer, dir." \
+  --alias ls \
+  --table "ENGINE:engine STATUS:status TENANCY:tenancy TABLES:tables[] REQUIRES:requires[] PROVIDES:provides[] SERVICES:services[] NOTES:notes :install_after[] :installer :dir" \
+  --example "cnfs engine ls --tenancy=single" \
+  --example "cnfs engine ls --requires='*ui' --columns=engine,dir" \
+  --example "cnfs engine ls --status=^ok"
+cli_cmd "engine check" "Check the repo's gems against the engine contract
+
+Partitia's ARCHITECTURE.md, in any engine family (each gem's <prefix>-<dir>.gemspec): what failed
+or warns, and with --all what passes too. Patterns pick gem dirs (default: every one). Exit 1 if
+any fail." \
+  --opt "-a --all: Also list the checks that pass" \
+  --table "GEM:gem STATUS:status CHECK:check DETAIL:detail" \
+  --example "cnfs engine check" \
+  --example "cnfs engine check crm gtd --all" \
+  --example "cnfs engine check --status=fail"
 cli_group template "The Rails templates in ~/.config/rails"
-cli_cmd "template list" "Templates: NAME PATH" --alias ls
-cli_cmd "template apply" "Apply a template to the app (or an engine's dummy)" \
-  --passthrough --arg "template"
+cli_cmd "template list" "The templates, partials left out" --alias ls \
+  --table "TEMPLATE:template PATH:path"
+cli_cmd "template apply" "Apply a template to the app, or an engine's dummy" \
+  --passthrough --arg "template: A template's name (cnfs template list)" \
+  --example "cnfs template apply ui"
 ! declare -F anfs_config_declare >/dev/null || anfs_config_declare
 cli_standard
 
@@ -123,7 +181,7 @@ Through the shell function (~/.config/sh/cnfs.sh), `cd` changes dir and `new` an
 `engine new` leave you in what they made.
 
 Settings (~/.config/cnfs/cnfs.env documents them; this machine's in cnfs.local.env;
-the environment wins):
+the environment wins; cnfs config ls shows them):
   CNFS_APPS_HOME      Where apps are made and their recipes are
                       (default ~/.local/share/cnfs/apps)
   CNFS_RECIPES_PATH   More dirs of recipes, colon-separated, looked in first
@@ -327,7 +385,7 @@ cmd_list() {
     rows+="$(anfs_row "$name" "$status" "$recipe" "$path")"$'\n'
   done < <(printf '%s\n' "${!names[@]}" | sort)
 
-  printf '%s' "$rows" | anfs_table "APP STATUS RECIPE PATH" "app status recipe path"
+  printf '%s' "$rows" | anfs_table
   [[ -n "$rows" ]] || anfs_json_on || warn "no apps or recipes in $(anfs_display "$home")"
 }
 
@@ -400,6 +458,34 @@ cmd_engine_new() {
   rails plugin new "${args[@]}" "$@" "$name"
   [[ -d "$name" ]] || die "no engine at $name afterwards"
   _cd_to "$(cd -P "$name" && pwd -P)"
+}
+
+# True when a name passes the running list's patterns (none: every name): globs, any of them,
+# case-insensitive, as table.sh matches the first column
+_matches_patterns() {
+  [[ ${#CLI_PATTERNS[@]} -gt 0 ]] || return 0
+  local p
+  shopt -s nocasematch
+  for p in "${CLI_PATTERNS[@]}"; do
+    # shellcheck disable=SC2053 # a glob, on purpose
+    [[ "$1" == $p ]] && { shopt -u nocasematch; return 0; }
+  done
+  shopt -u nocasematch
+  return 1
+}
+
+# Refuse a pattern that names none of these (64): a typo is not quietly nothing
+_patterns_name_some() {
+  local what="$1" p n hit
+  shift
+  for p in ${CLI_PATTERNS[@]+"${CLI_PATTERNS[@]}"}; do
+    hit=false
+    shopt -s nocasematch
+    # shellcheck disable=SC2053 # a glob, on purpose
+    for n in "$@"; do [[ "$n" == $p ]] && { hit=true; break; }; done
+    shopt -u nocasematch
+    $hit || anfs_fail "$CLI_EX_USAGE" "$p matches no $what ($*)"
+  done
 }
 
 # The engine contract's static checks (ARCHITECTURE.md), one gem dir at a time. Each check adds
@@ -588,26 +674,23 @@ cmd_engine_check() {
   [[ ! -f "$wf" ]] || CHECK_MATRIX="$(sed -nE 's/^[[:space:]]*gem:[[:space:]]*\[(.*)\].*/\1/p' "$wf" | head -n 1 | tr ',' ' ')"
   CHECK_ROWS="" CHECK_FAILED=0
 
-  local -a dirs=()
-  if [[ $# -gt 0 ]]; then
-    for gem in "$@"; do
-      [[ -d "$root/$gem" ]] || anfs_fail "$CLI_EX_USAGE" "no gem dir $gem in $(anfs_display "$root")"
-      dirs+=("$root/$gem")
-    done
-  else
-    for dir in "$root"/*/; do
-      dir="${dir%/}"
-      compgen -G "$dir/*.gemspec" >/dev/null && dirs+=("$dir")
-    done
-  fi
-  [[ ${#dirs[@]} -gt 0 ]] || die "no gems in $(anfs_display "$root")"
+  # The gem dirs, those the patterns name (the table filters the rows by them too)
+  local -a dirs=() all=()
+  for dir in "$root"/*/; do
+    dir="${dir%/}"
+    compgen -G "$dir/*.gemspec" >/dev/null || continue
+    all+=("${dir##*/}")
+    _matches_patterns "${dir##*/}" && dirs+=("$dir")
+  done
+  [[ ${#all[@]} -gt 0 ]] || die "no gems in $(anfs_display "$root")"
+  _patterns_name_some "gem dir" "${all[@]}"
 
   for dir in "${dirs[@]}"; do _check_gem "$dir"; done
 
   rows="$CHECK_ROWS"
   ${CLI_OPT[all]:-false} || rows="$(printf '%s' "$CHECK_ROWS" | grep -v "$ANFS_US"'ok'"$ANFS_US" || true)"
   [[ -z "$rows" || "$rows" == *$'\n' ]] || rows+=$'\n'
-  printf '%s' "$rows" | anfs_table "GEM STATUS CHECK DETAIL" "gem status check detail"
+  printf '%s' "$rows" | anfs_table
   if [[ -z "$rows" ]] && ! anfs_json_on; then
     anfs_info "Every check passes (${#dirs[@]} gems)"
   fi
@@ -622,8 +705,13 @@ cmd_engine_list() {
   command -v ruby >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "ruby is not installed"
   rows="$(ruby "$catalog" list)" || die "the engine catalog could not be read ($(anfs_display "$catalog") list)"
   [[ -z "$rows" ]] || rows+=$'\n'
-  printf '%s' "$rows" | anfs_table "ENGINE STATUS TENANCY TABLES REQUIRES INSTALL_AFTER PROVIDES SERVICES INSTALLER NOTES DIR" \
-    "engine status tenancy tables[] requires[] install_after[] provides[] services[] installer notes dir"
+  # catalog.rb's order, as the declaration has it: what a person reads first, then --json's
+  local engine status tenancy tables requires after provides services installer notes dir
+  while IFS="$ANFS_US" read -r engine status tenancy tables requires after provides services installer notes dir; do
+    [[ -n "$engine" ]] || continue
+    anfs_row "$engine" "$status" "$tenancy" "$tables" "$requires" "$provides" "$services" "$notes" \
+      "$after" "$installer" "$dir"
+  done <<< "$rows" | anfs_table
   [[ -n "$rows" ]] || anfs_json_on ||
     warn "no partitia or appwork engines linked in $(anfs_display "${RUBY_LOCAL_GEMS_HOME:-$XDG_DATA_HOME/gems}") (gem-local build)"
 }
@@ -646,7 +734,7 @@ cmd_template_list() {
     [[ "$name" != _* ]] || continue
     rows+="$(anfs_row "$name" "$f")"$'\n'
   done
-  printf '%s' "$rows" | anfs_table "TEMPLATE PATH" "template path"
+  printf '%s' "$rows" | anfs_table
   [[ -n "$rows" ]] || anfs_json_on || warn "no templates in $(anfs_display "$RAILS_TEMPLATES_HOME/templates")"
 }
 
@@ -676,15 +764,11 @@ cmd_ci() {
   command -v pcm >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "pcm is not installed (ppm install pcm)"
   _ci_workflow
 
+  # The matrix's gems the patterns name (all of them without one)
   local -a gems=()
-  local gem g known rows rc=0
-  for gem in "$@"; do
-    known=false
-    for g in "${CI_GEMS[@]}"; do [[ "$g" == "$gem" ]] && known=true; done
-    $known || anfs_fail "$CLI_EX_USAGE" "$gem is not in the CI matrix (${CI_GEMS[*]})"
-    gems+=("$gem")
-  done
-  [[ ${#gems[@]} -gt 0 ]] || gems=("${CI_GEMS[@]}")
+  local g rows rc=0
+  _patterns_name_some "gem in the CI matrix" "${CI_GEMS[@]}"
+  for g in "${CI_GEMS[@]}"; do _matches_patterns "$g" && gems+=("$g"); done
 
   [[ -z "$(git -C "$CI_ROOT" status --porcelain)" ]] ||
     warn "uncommitted changes are not tested (CI sees what is committed)"
@@ -696,7 +780,7 @@ cmd_ci() {
   while IFS=$'\t' read -r dir st specs lint; do
     # ruby-ci writes - for nothing; the table's empty cell is - on a terminal, null in JSON
     anfs_row "$dir" "$st" "${specs#-}" "${lint#-}"
-  done <<< "$rows" | anfs_table "GEM STATUS SPECS LINT" "gem status specs lint"
+  done <<< "$rows" | anfs_table
   [[ $rc -eq 0 ]] || exit 1
 }
 
@@ -984,7 +1068,7 @@ cmd_services() {
       *) _svc_row "$svc" unsupported "${SVC_BY[$svc]} declares it; cnfs services does not know it" ;;
     esac
   done
-  printf '%s' "$SVC_ROWS" | anfs_table "SERVICE STATUS DETAIL" "service status detail"
+  printf '%s' "$SVC_ROWS" | anfs_table
   [[ ${#order[@]} -gt 0 ]] || anfs_json_on || anfs_info "No engine in $(anfs_display "$SVC_APP") declares a service" >&2
   [[ $SVC_FAILED -eq 0 ]] || exit 1
 }
@@ -1300,7 +1384,7 @@ cmd_smoke() {
 
   _smoke_row error "${err_row%%"$ANFS_US"*}" "${err_row#*"$ANFS_US"}"
   _smoke_row trace "${trace_row%%"$ANFS_US"*}" "${trace_row#*"$ANFS_US"}"
-  printf '%s' "$SMOKE_ROWS" | anfs_table "CHECK STATUS DETAIL" "check status detail"
+  printf '%s' "$SMOKE_ROWS" | anfs_table
   [[ $SMOKE_FAILED -eq 0 ]] || exit 1
 }
 
@@ -1383,15 +1467,6 @@ complete_template() {
   for f in "$RAILS_TEMPLATES_HOME"/templates/[^_]*.rb; do
     [[ -f "$f" ]] && { f="${f##*/}"; echo "${f%.rb}"; }
   done
-  return 0
-}
-
-complete_gem() {
-  local root wf
-  root="$(git rev-parse --show-toplevel 2>/dev/null)" || return 0
-  wf="$root/.github/workflows/ci.yml"
-  [[ -f "$wf" ]] || return 0
-  sed -nE 's/^[[:space:]]*gem:[[:space:]]*\[(.*)\].*/\1/p' "$wf" | head -n 1 | tr ', ' '\n\n' | sed '/^$/d'
   return 0
 }
 
