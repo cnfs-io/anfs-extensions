@@ -9,7 +9,7 @@ unset ANFS_WORK ANFS_WORK_SAID  # a person's ANFS_WORK never reaches a test (lib
 
 setup() {
   CNFS="$BATS_TEST_DIRNAME/../home/.local/bin/cnfs"
-  SH="$BATS_TEST_DIRNAME/../home/.config/sh/cnfs.sh"
+  SH="$BATS_TEST_DIRNAME/../home/.config/sh/20-tools/cnfs.sh"
   local lib="${ANFS_TEST_LIB:-$HOME/.local/lib/anfs}"
   [[ -f "$lib/bash.sh" && -f "$lib/table.sh" ]] || skip "anfs's libraries are not installed at $lib"
   mkdir -p "$BATS_TEST_TMPDIR/home/.local/lib" "$BATS_TEST_TMPDIR/bin"
