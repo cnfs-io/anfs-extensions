@@ -212,12 +212,12 @@ EOF
 }
 
 @test "the shell function cds into what new and engine new made, and not on failure" {
-  CNFS_APPS_HOME="$HOME/apps" run bash -c "PATH='$(dirname "$CNFS"):$PATH'; source '$SH'; cnfs new demo >/dev/null && pwd"
+  CNFS_APPS_HOME="$HOME/apps" run bash -c "PATH='$(dirname "$CNFS"):$PATH'; anfs_complete() { :; }; source '$SH'; cnfs new demo >/dev/null && pwd"
   [ "$status" -eq 0 ]
   [ "${lines[-1]}" = "$HOME/apps/demo" ]
-  run bash -c "PATH='$(dirname "$CNFS"):$PATH'; source '$SH'; cnfs engine new eng >/dev/null && pwd"
+  run bash -c "PATH='$(dirname "$CNFS"):$PATH'; anfs_complete() { :; }; source '$SH'; cnfs engine new eng >/dev/null && pwd"
   [ "${lines[-1]}" = "$HOME/eng" ]
-  CNFS_APPS_HOME="$HOME/apps" run bash -c "PATH='$(dirname "$CNFS"):$PATH'; source '$SH'; cnfs new demo >/dev/null 2>&1; pwd"
+  CNFS_APPS_HOME="$HOME/apps" run bash -c "PATH='$(dirname "$CNFS"):$PATH'; anfs_complete() { :; }; source '$SH'; cnfs new demo >/dev/null 2>&1; pwd"
   [ "${lines[-1]}" = "$HOME" ]
 }
 

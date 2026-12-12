@@ -1,7 +1,9 @@
-# cnfs.sh — cnfs's portable shell integration.
-# Sourced by both the bash and the zsh rc; the completion lives in .config/{zsh,bash}/20-tools/cnfs.*
+# cnfs.sh — cnfs's shell integration (cnfs/rails), in either shell: its completion and the cnfs()
+# wrapper.
 
 command -v cnfs >/dev/null 2>&1 || return 0
+
+anfs_complete cnfs
 
 # `cnfs cd` goes through _anfs_cd (core's sh/10-lib/anfs.sh) to what `cnfs path` prints. `new` and
 # `engine new` write what they made to CNFS_CD_FILE, and this follows it there.
