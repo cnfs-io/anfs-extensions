@@ -716,11 +716,11 @@ EOF
 echo "pcm $*" >> "$CALLS"
 [[ " $* " == *" ${PCM_FAIL:-none} "* ]] && exit 1
 case "$1 $2" in
-  "provision authentik")
+  "bind authentik")
     host=localhost
     for a in "$@"; do [[ "$a" != host=* ]] || host="${a#host=}"; done
     printf 'ISSUER=http://%s:9000/application/o/shop/\nCLIENT_ID=shop\nCLIENT_TYPE=public\n' "$host" ;;
-  "provision glitchtip") printf 'DSN=http://sekrit@localhost:8000/3\nINTERNAL_DSN=http://sekrit@glitchtip_web_1:8000/3\nORG=partitia\nPROJECT=shop\nURL=http://localhost:8000/partitia/issues?project=3\n' ;;
+  "bind glitchtip") printf 'DSN=http://sekrit@localhost:8000/3\nINTERNAL_DSN=http://sekrit@glitchtip_web_1:8000/3\nORG=partitia\nPROJECT=shop\nURL=http://localhost:8000/partitia/issues?project=3\n' ;;
 esac
 exit 0
 EOF
@@ -734,8 +734,8 @@ EOF
   CNFS_PORT=4000 run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
   grep -qx "bin/rails runner -e development" "$CALLS"
-  grep -qx "pcm provision authentik --as cnfs/shop slug=shop redirect=http://localhost:4000/login-here/callback" "$CALLS"
-  grep -qx "pcm provision glitchtip --as cnfs/shop org=partitia project=shop" "$CALLS"
+  grep -qx "pcm bind authentik --as cnfs/shop slug=shop redirect=http://localhost:4000/login-here/callback" "$CALLS"
+  grep -qx "pcm bind glitchtip --as cnfs/shop org=partitia project=shop" "$CALLS"
   [ "${lines[0]}" = "authentik"$'\t'"provisioned"$'\t'"http://localhost:9000/application/o/shop/" ]
   [[ "${lines[1]}" == "telemetry"$'\t'"configured"$'\t'"GRAFANA_DASHBOARDS_DIR=$HOME/gems/telemetry/dashboards"* ]]
   [ "${lines[2]}" = "glitchtip"$'\t'"provisioned"$'\t'"error_dsn in config/partitia_telemetry.local.yml" ]
@@ -751,16 +751,16 @@ EOF
   services_app
   CNFS_PORT=4000 run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
-  grep -qxF 'pcm provision authentik --as cnfs/shop slug=shop redirect=http://localhost:4000/login-here/callback redirect_regex=http://[a-z0-9-]+\.localhost:4000/login-here/callback' "$CALLS"
+  grep -qxF 'pcm bind authentik --as cnfs/shop slug=shop redirect=http://localhost:4000/login-here/callback redirect_regex=http://[a-z0-9-]+\.localhost:4000/login-here/callback' "$CALLS"
   CNFS_PORT=4000 run --separate-stderr "$CNFS" services --down
-  grep -qxF 'pcm deprovision authentik --as cnfs/shop slug=shop redirect=http://localhost:4000/login-here/callback redirect_regex=http://[a-z0-9-]+\.localhost:4000/login-here/callback' "$CALLS"
+  grep -qxF 'pcm unbind authentik --as cnfs/shop slug=shop redirect=http://localhost:4000/login-here/callback redirect_regex=http://[a-z0-9-]+\.localhost:4000/login-here/callback' "$CALLS"
 }
 
 @test "services on CNFS_HOST: the callback and issuer on that host, the issuer in the app's local yml" {
   services_app
   CNFS_HOST=172.31.16.185 CNFS_PORT=4000 run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
-  grep -qx "pcm provision authentik --as cnfs/shop slug=shop redirect=http://172.31.16.185:4000/login-here/callback host=172.31.16.185" "$CALLS"
+  grep -qx "pcm bind authentik --as cnfs/shop slug=shop redirect=http://172.31.16.185:4000/login-here/callback host=172.31.16.185" "$CALLS"
   [ "${lines[0]}" = "authentik"$'\t'"provisioned"$'\t'"http://172.31.16.185:9000/application/o/shop/; issuer in config/partitia_cognito.local.yml" ]
   run ruby -ryaml -e 'p YAML.load_file("config/partitia_cognito.local.yml")'
   [ "$output" = '{"issuer" => "http://172.31.16.185:9000/application/o/shop/"}' ]
@@ -770,13 +770,13 @@ EOF
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "authentik"$'\t'"provisioned"$'\t'"http://localhost:9000/application/o/shop/; issuer removed from config/partitia_cognito.local.yml" ]
   [ ! -e config/partitia_cognito.local.yml ]
-  grep -qx "pcm provision authentik --as cnfs/shop slug=shop redirect=http://localhost:3000/login-here/callback" "$CALLS"
+  grep -qx "pcm bind authentik --as cnfs/shop slug=shop redirect=http://localhost:3000/login-here/callback" "$CALLS"
   # --down takes it out too
   CNFS_HOST=172.31.16.185 run --separate-stderr "$CNFS" services
   printf 'client_id: shop\nissuer: x\n' > config/partitia_cognito.local.yml
   CNFS_HOST=172.31.16.185 run --separate-stderr "$CNFS" services --down
   [ "$status" -eq 0 ]
-  grep -qx "pcm deprovision authentik --as cnfs/shop slug=shop redirect=http://172.31.16.185:3000/login-here/callback host=172.31.16.185" "$CALLS"
+  grep -qx "pcm unbind authentik --as cnfs/shop slug=shop redirect=http://172.31.16.185:3000/login-here/callback host=172.31.16.185" "$CALLS"
   [ "${lines[0]}" = "authentik"$'\t'"deprovisioned"$'\t'"slug shop; issuer removed from config/partitia_cognito.local.yml" ]
   run ruby -ryaml -e 'p YAML.load_file("config/partitia_cognito.local.yml")'
   [ "$output" = '{"client_id" => "shop"}' ]
@@ -787,7 +787,7 @@ EOF
   services_app
   CNFS_HOST=172.31.16.185 run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
-  grep -qx "pcm provision authentik --as cnfs/shop slug=shop redirect=http://172.31.16.185:3000/login-here/callback host=172.31.16.185" "$CALLS"
+  grep -qx "pcm bind authentik --as cnfs/shop slug=shop redirect=http://172.31.16.185:3000/login-here/callback host=172.31.16.185" "$CALLS"
   [[ "${lines[0]}" == *"; no tenant callbacks: subdomains of 172.31.16.185 need wildcard DNS (not supported yet)" ]]
 }
 
@@ -835,7 +835,7 @@ EOF
   run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
   [ "$output" = "mailpit"$'\t'"unsupported"$'\t'"partitia-mail declares it; cnfs services does not know it" ]
-  ! grep -q '^pcm provision' "$CALLS"
+  ! grep -q '^pcm bind' "$CALLS"
   PROBE='cnfs:slug\tshop\n' run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
   [ -z "$output" ]
@@ -846,8 +846,8 @@ EOF
   services_app
   run --separate-stderr "$CNFS" services --down
   [ "$status" -eq 0 ]
-  grep -qx "pcm deprovision authentik --as cnfs/shop slug=shop redirect=http://localhost:3000/login-here/callback" "$CALLS"
-  grep -qx "pcm deprovision glitchtip --as cnfs/shop org=partitia project=shop" "$CALLS"
+  grep -qx "pcm unbind authentik --as cnfs/shop slug=shop redirect=http://localhost:3000/login-here/callback" "$CALLS"
+  grep -qx "pcm unbind glitchtip --as cnfs/shop org=partitia project=shop" "$CALLS"
   [ "${lines[0]}" = "authentik"$'\t'"deprovisioned"$'\t'"slug shop" ]
   [ "${lines[1]}" = "glitchtip"$'\t'"deprovisioned"$'\t'"project partitia/shop" ]
   [ "${#lines[@]}" -eq 2 ]
@@ -855,14 +855,14 @@ EOF
   [ ! -e "$XDG_CONFIG_HOME/pcm/containers/telemetry/local.env" ]
   PCM_FAIL=glitchtip run --separate-stderr "$CNFS" services --down
   [ "$status" -eq 1 ]
-  [ "${lines[1]}" = "glitchtip"$'\t'"failed"$'\t'"pcm deprovision glitchtip exited 1" ]
+  [ "${lines[1]}" = "glitchtip"$'\t'"failed"$'\t'"pcm unbind glitchtip exited 1" ]
 }
 
 @test "services fails a row when pcm fails, and refuses an unknown secrets store" {
   services_app
   PCM_FAIL=authentik run --separate-stderr "$CNFS" services
   [ "$status" -eq 1 ]
-  [ "${lines[0]}" = "authentik"$'\t'"failed"$'\t'"pcm provision authentik exited 1" ]
+  [ "${lines[0]}" = "authentik"$'\t'"failed"$'\t'"pcm bind authentik exited 1" ]
   [ "${lines[2]}" = "glitchtip"$'\t'"provisioned"$'\t'"error_dsn in config/partitia_telemetry.local.yml" ]
   : > "$CALLS"
   CNFS_SECRETS_STORE=vault run "$CNFS" services

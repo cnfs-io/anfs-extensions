@@ -72,9 +72,9 @@ there is one; without a port, the first free one from CNFS_PORT" \
 cli_cmd log "Follow the app's log: development, test or production (a prefix will do)" \
   --arg "[env]"
 cli_cmd services "Provision the pcm services the app's engines declare (gemspec metadata
-partitia.services), through pcm provision: SERVICE STATUS DETAIL. Secrets go to
+partitia.services), through pcm bind: SERVICE STATUS DETAIL. Secrets go to
 CNFS_SECRETS_STORE, never to the screen. Exit 1 if any failed or disagree" \
-  --opt "--down: Deprovision them instead (pcm deprovision; starts nothing)" --arg "[app]"
+  --opt "--down: Deprovision them instead (pcm unbind; starts nothing)" --arg "[app]"
 cli_cmd smoke "The D6 acceptance, cheap, against the app as served (cnfs services ran, cnfs server
 is serving it): /up, /auth/login to the IdP, a forced error in GlitchTip, a trace in Tempo:
 CHECK STATUS DETAIL. Exit 1 if any fail" \
@@ -724,7 +724,7 @@ _svc_row() {
   case "$2" in failed | mismatch) SVC_FAILED=1 ;; esac
 }
 
-# pcm provision|deprovision <service> for the app, with settings $3...; stdout (the hook's
+# pcm bind|unbind <service> for the app, with settings $3...; stdout (the hook's
 # KEY=VALUE lines) into SVC_OUT. Returns pcm's status. pcm's progress goes to stderr as it is.
 _svc_pcm() {
   local verb="$1" svc="$2"
@@ -769,16 +769,16 @@ _svc_authentik() {
   # use the browser's host too
   [[ "$CNFS_HOST" == localhost ]] || args+=("host=$CNFS_HOST")
   if $SVC_DOWN; then
-    _svc_pcm deprovision authentik "${args[@]}" || rc=$?
+    _svc_pcm unbind authentik "${args[@]}" || rc=$?
     if [[ $rc -eq 0 ]]; then
       local gone
       gone="$(_local_delete cognito issuer)" || gone=""
       _svc_row authentik deprovisioned "slug $SVC_SLUG${gone:+; issuer removed from $gone}"
-    else _svc_row authentik failed "pcm deprovision authentik exited $rc"; fi
+    else _svc_row authentik failed "pcm unbind authentik exited $rc"; fi
     return 0
   fi
-  _svc_pcm provision authentik "${args[@]}" || rc=$?
-  [[ $rc -eq 0 ]] || { _svc_row authentik failed "pcm provision authentik exited $rc"; return 0; }
+  _svc_pcm bind authentik "${args[@]}" || rc=$?
+  [[ $rc -eq 0 ]] || { _svc_row authentik failed "pcm bind authentik exited $rc"; return 0; }
 
   # Not secrets, and deterministic: the app's committed config should already say the same
   local issuer client_id what="" where=""
@@ -809,8 +809,8 @@ _svc_authentik() {
 _svc_glitchtip() {
   local rc=0 args=(org=partitia "project=$SVC_SLUG")
   if $SVC_DOWN; then
-    _svc_pcm deprovision glitchtip "${args[@]}" || rc=$?
-    [[ $rc -eq 0 ]] || { _svc_row glitchtip failed "pcm deprovision glitchtip exited $rc"; return 0; }
+    _svc_pcm unbind glitchtip "${args[@]}" || rc=$?
+    [[ $rc -eq 0 ]] || { _svc_row glitchtip failed "pcm unbind glitchtip exited $rc"; return 0; }
     # The project is gone, so is its DSN: take it out of the store too
     local gone
     gone="$(_secret_delete telemetry error_dsn)" ||
@@ -818,10 +818,10 @@ _svc_glitchtip() {
     _svc_row glitchtip deprovisioned "project partitia/$SVC_SLUG${gone:+; error_dsn removed from $gone}"
     return 0
   fi
-  _svc_pcm provision glitchtip "${args[@]}" || rc=$?
-  [[ $rc -eq 0 ]] || { _svc_row glitchtip failed "pcm provision glitchtip exited $rc"; return 0; }
+  _svc_pcm bind glitchtip "${args[@]}" || rc=$?
+  [[ $rc -eq 0 ]] || { _svc_row glitchtip failed "pcm bind glitchtip exited $rc"; return 0; }
   local dsn where
-  dsn="$(_svc_val DSN)" || { _svc_row glitchtip failed "pcm provision glitchtip printed no DSN"; return 0; }
+  dsn="$(_svc_val DSN)" || { _svc_row glitchtip failed "pcm bind glitchtip printed no DSN"; return 0; }
   where="$(_secret_put telemetry error_dsn "$dsn")" || { _svc_row glitchtip failed "error_dsn not stored ($CNFS_SECRETS_STORE)"; return 0; }
   _svc_row glitchtip provisioned "error_dsn in $where"
 }
