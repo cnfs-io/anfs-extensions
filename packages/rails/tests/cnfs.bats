@@ -9,7 +9,7 @@ unset ANFS_WORK ANFS_WORK_SAID  # a person's ANFS_WORK never reaches a test (lib
 
 setup() {
   CNFS="$BATS_TEST_DIRNAME/../home/.local/bin/cnfs"
-  SH="$BATS_TEST_DIRNAME/../home/.config/sh/cnfs.sh"
+  SH="$BATS_TEST_DIRNAME/../home/.config/sh/20-tools/cnfs.sh"
   local lib="${ANFS_TEST_LIB:-$HOME/.local/lib/anfs}"
   [[ -f "$lib/bash.sh" && -f "$lib/table.sh" ]] || skip "anfs's libraries are not installed at $lib"
   mkdir -p "$BATS_TEST_TMPDIR/home/.local/lib" "$BATS_TEST_TMPDIR/bin"
@@ -55,13 +55,63 @@ engine() {
 @test "help lists the commands, and an unknown one is a usage error" {
   run "$CNFS" help
   [ "$status" -eq 0 ]
-  [[ "$output" == *"Commands:"* ]]
-  [[ "$output" == *"  engine "*"Rails engines"* ]]
-  [[ "$output" == *"  template "*"The Rails templates"* ]]
-  [[ "$output" == *"services"* ]]
-  [[ "$output" == *"smoke"* ]]
+  [[ "$output" == *"An app, from new to signed in:"* ]]
+  [[ "$output" == *"1. new "* && "$output" == *"2. services "* && "$output" == *"5. smoke "* ]]
+  [[ "$output" == *"Engines and CI:"* ]]
+  [[ "$output" == *$'\n  engine '* && "$output" == *$'\n  template '* ]]
+  [[ "$output" == *"services"* && "$output" == *"smoke"* ]]
+  run "$CNFS" engine -h
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'\n  new '* && "$output" == *$'\n  check '* ]]
   run "$CNFS" bogus
   [ "$status" -eq 64 ]
+}
+
+@test "help: a summary line, and no line past 80 nor the settings prose in the top help" {
+  run "$CNFS" --help
+  [ "$status" -eq 0 ]
+  [[ "${lines[0]}" == "Rails apps and engines on Partitia"* ]]
+  [[ "$output" != *"CNFS_SMOKE_TIMEOUT"* ]]
+  [ "${#lines[@]}" -le 80 ]
+  local l
+  for l in "${lines[@]}"; do [ "${#l}" -le 80 ]; done
+  run "$CNFS" -h
+  [ "${#lines[@]}" -le 40 ]
+  run "$CNFS"
+  [ "${#lines[@]}" -le 15 ]
+}
+
+@test "help topics lists the topics, and each prints" {
+  run "$CNFS" help topics
+  [ "$status" -eq 0 ]
+  local t l list="$output"
+  for t in getting-started recipes services tenants engines settings; do
+    [[ "$list" == *"  $t "* ]]
+    run "$CNFS" help "$t"
+    [ "$status" -eq 0 ]
+    [ "${#lines[@]}" -gt 5 ]
+    for l in "${lines[@]}"; do [ "${#l}" -le 80 ]; done
+  done
+  run "$CNFS" help settings
+  [[ "$output" == *"CNFS_SMOKE_TIMEOUT"* && "$output" == *"cnfs config list"* ]]
+  run "$CNFS" help getting-started
+  [[ "$output" == *"1. cnfs new multi shop"* && "$output" == *"5. cnfs smoke"* ]]
+}
+
+@test "a command's --help shows its full description and examples; -h its summary" {
+  run "$CNFS" services --help
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "Provision the pcm services the app's engines declare" ]
+  [[ "$output" == *"Secrets go to CNFS_SECRETS_STORE"* ]]
+  [[ "$output" == *"\$ cnfs services shop"* ]]
+  run "$CNFS" new --help
+  # the description is wrapped: as one line
+  [[ "${output//$'\n'/ }" == *"a <name>.sh there runs instead of rails new"* ]]
+  [[ "$output" == *"\$ cnfs new multi shop"* ]]
+  run "$CNFS" services -h
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"Secrets go to"* ]]
+  [[ "$output" == *"(cnfs services --help)"* ]]
 }
 
 @test "template list leaves out partials; --json gives objects" {
@@ -213,12 +263,12 @@ EOF
 }
 
 @test "the shell function cds into what new and engine new made, and not on failure" {
-  CNFS_APPS_HOME="$HOME/apps" run bash -c "PATH='$(dirname "$CNFS"):$PATH'; source '$SH'; cnfs new demo >/dev/null && pwd"
+  CNFS_APPS_HOME="$HOME/apps" run bash -c "PATH='$(dirname "$CNFS"):$PATH'; anfs_complete() { :; }; source '$SH'; cnfs new demo >/dev/null && pwd"
   [ "$status" -eq 0 ]
   [ "${lines[-1]}" = "$HOME/apps/demo" ]
-  run bash -c "PATH='$(dirname "$CNFS"):$PATH'; source '$SH'; cnfs engine new eng >/dev/null && pwd"
+  run bash -c "PATH='$(dirname "$CNFS"):$PATH'; anfs_complete() { :; }; source '$SH'; cnfs engine new eng >/dev/null && pwd"
   [ "${lines[-1]}" = "$HOME/eng" ]
-  CNFS_APPS_HOME="$HOME/apps" run bash -c "PATH='$(dirname "$CNFS"):$PATH'; source '$SH'; cnfs new demo >/dev/null 2>&1; pwd"
+  CNFS_APPS_HOME="$HOME/apps" run bash -c "PATH='$(dirname "$CNFS"):$PATH'; anfs_complete() { :; }; source '$SH'; cnfs new demo >/dev/null 2>&1; pwd"
   [ "${lines[-1]}" = "$HOME" ]
 }
 
@@ -282,7 +332,7 @@ EOF
   [ "$output" = "multi"$'\t'"not created"$'\t'"~/apps/multi.yml"$'\t'"-" ]
   run "$CNFS" list --bogus=x
   [ "$status" -eq 64 ]
-  ANFS_TABLE=aligned ANFS_COLOR=1 run "$CNFS" list demo
+  ANFS_TABLE=aligned CLICOLOR_FORCE=1 run "$CNFS" list demo
   [[ "$output" == *$'\e[32mcreated'* ]]
 }
 
@@ -770,11 +820,11 @@ EOF
 echo "pcm $*" >> "$CALLS"
 [[ " $* " == *" ${PCM_FAIL:-none} "* ]] && exit 1
 case "$1 $2" in
-  "provision authentik")
+  "bind authentik")
     host=localhost
     for a in "$@"; do [[ "$a" != host=* ]] || host="${a#host=}"; done
     printf 'ISSUER=http://%s:9000/application/o/shop/\nCLIENT_ID=shop\nCLIENT_TYPE=public\n' "$host" ;;
-  "provision glitchtip") printf 'DSN=http://sekrit@localhost:8000/3\nINTERNAL_DSN=http://sekrit@glitchtip_web_1:8000/3\nORG=partitia\nPROJECT=shop\nURL=http://localhost:8000/partitia/issues?project=3\n' ;;
+  "bind glitchtip") printf 'DSN=http://sekrit@localhost:8000/3\nINTERNAL_DSN=http://sekrit@glitchtip_web_1:8000/3\nORG=partitia\nPROJECT=shop\nURL=http://localhost:8000/partitia/issues?project=3\n' ;;
 esac
 exit 0
 EOF
@@ -788,8 +838,8 @@ EOF
   CNFS_PORT=4000 run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
   grep -qx "bin/rails runner -e development" "$CALLS"
-  grep -qx "pcm provision authentik --as cnfs/shop slug=shop redirect=http://localhost:4000/login-here/callback" "$CALLS"
-  grep -qx "pcm provision glitchtip --as cnfs/shop org=partitia project=shop" "$CALLS"
+  grep -qx "pcm bind authentik --as cnfs/shop slug=shop redirect=http://localhost:4000/login-here/callback" "$CALLS"
+  grep -qx "pcm bind glitchtip --as cnfs/shop org=partitia project=shop" "$CALLS"
   [ "${lines[0]}" = "authentik"$'\t'"provisioned"$'\t'"http://localhost:9000/application/o/shop/" ]
   [[ "${lines[1]}" == "telemetry"$'\t'"configured"$'\t'"GRAFANA_DASHBOARDS_DIR=$HOME/gems/telemetry/dashboards"* ]]
   [ "${lines[2]}" = "glitchtip"$'\t'"provisioned"$'\t'"error_dsn in config/partitia_telemetry.local.yml" ]
@@ -805,16 +855,16 @@ EOF
   services_app
   CNFS_PORT=4000 run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
-  grep -qxF 'pcm provision authentik --as cnfs/shop slug=shop redirect=http://localhost:4000/login-here/callback redirect_regex=http://[a-z0-9-]+\.localhost:4000/login-here/callback' "$CALLS"
+  grep -qxF 'pcm bind authentik --as cnfs/shop slug=shop redirect=http://localhost:4000/login-here/callback redirect_regex=http://[a-z0-9-]+\.localhost:4000/login-here/callback' "$CALLS"
   CNFS_PORT=4000 run --separate-stderr "$CNFS" services --down
-  grep -qxF 'pcm deprovision authentik --as cnfs/shop slug=shop redirect=http://localhost:4000/login-here/callback redirect_regex=http://[a-z0-9-]+\.localhost:4000/login-here/callback' "$CALLS"
+  grep -qxF 'pcm unbind authentik --as cnfs/shop slug=shop redirect=http://localhost:4000/login-here/callback redirect_regex=http://[a-z0-9-]+\.localhost:4000/login-here/callback' "$CALLS"
 }
 
 @test "services on CNFS_HOST: the callback and issuer on that host, the issuer in the app's local yml" {
   services_app
   CNFS_HOST=172.31.16.185 CNFS_PORT=4000 run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
-  grep -qx "pcm provision authentik --as cnfs/shop slug=shop redirect=http://172.31.16.185:4000/login-here/callback host=172.31.16.185" "$CALLS"
+  grep -qx "pcm bind authentik --as cnfs/shop slug=shop redirect=http://172.31.16.185:4000/login-here/callback host=172.31.16.185" "$CALLS"
   [ "${lines[0]}" = "authentik"$'\t'"provisioned"$'\t'"http://172.31.16.185:9000/application/o/shop/; issuer in config/partitia_cognito.local.yml" ]
   run ruby -ryaml -e 'p YAML.load_file("config/partitia_cognito.local.yml")'
   [ "$output" = '{"issuer" => "http://172.31.16.185:9000/application/o/shop/"}' ]
@@ -824,13 +874,13 @@ EOF
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "authentik"$'\t'"provisioned"$'\t'"http://localhost:9000/application/o/shop/; issuer removed from config/partitia_cognito.local.yml" ]
   [ ! -e config/partitia_cognito.local.yml ]
-  grep -qx "pcm provision authentik --as cnfs/shop slug=shop redirect=http://localhost:3000/login-here/callback" "$CALLS"
+  grep -qx "pcm bind authentik --as cnfs/shop slug=shop redirect=http://localhost:3000/login-here/callback" "$CALLS"
   # --down takes it out too
   CNFS_HOST=172.31.16.185 run --separate-stderr "$CNFS" services
   printf 'client_id: shop\nissuer: x\n' > config/partitia_cognito.local.yml
   CNFS_HOST=172.31.16.185 run --separate-stderr "$CNFS" services --down
   [ "$status" -eq 0 ]
-  grep -qx "pcm deprovision authentik --as cnfs/shop slug=shop redirect=http://172.31.16.185:3000/login-here/callback host=172.31.16.185" "$CALLS"
+  grep -qx "pcm unbind authentik --as cnfs/shop slug=shop redirect=http://172.31.16.185:3000/login-here/callback host=172.31.16.185" "$CALLS"
   [ "${lines[0]}" = "authentik"$'\t'"deprovisioned"$'\t'"slug shop; issuer removed from config/partitia_cognito.local.yml" ]
   run ruby -ryaml -e 'p YAML.load_file("config/partitia_cognito.local.yml")'
   [ "$output" = '{"client_id" => "shop"}' ]
@@ -841,7 +891,7 @@ EOF
   services_app
   CNFS_HOST=172.31.16.185 run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
-  grep -qx "pcm provision authentik --as cnfs/shop slug=shop redirect=http://172.31.16.185:3000/login-here/callback host=172.31.16.185" "$CALLS"
+  grep -qx "pcm bind authentik --as cnfs/shop slug=shop redirect=http://172.31.16.185:3000/login-here/callback host=172.31.16.185" "$CALLS"
   [[ "${lines[0]}" == *"; no tenant callbacks: subdomains of 172.31.16.185 need wildcard DNS (not supported yet)" ]]
 }
 
@@ -889,7 +939,7 @@ EOF
   run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
   [ "$output" = "mailpit"$'\t'"unsupported"$'\t'"partitia-mail declares it; cnfs services does not know it" ]
-  ! grep -q '^pcm provision' "$CALLS"
+  ! grep -q '^pcm bind' "$CALLS"
   PROBE='cnfs:slug\tshop\n' run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
   [ -z "$output" ]
@@ -900,8 +950,8 @@ EOF
   services_app
   run --separate-stderr "$CNFS" services --down
   [ "$status" -eq 0 ]
-  grep -qx "pcm deprovision authentik --as cnfs/shop slug=shop redirect=http://localhost:3000/login-here/callback" "$CALLS"
-  grep -qx "pcm deprovision glitchtip --as cnfs/shop org=partitia project=shop" "$CALLS"
+  grep -qx "pcm unbind authentik --as cnfs/shop slug=shop redirect=http://localhost:3000/login-here/callback" "$CALLS"
+  grep -qx "pcm unbind glitchtip --as cnfs/shop org=partitia project=shop" "$CALLS"
   [ "${lines[0]}" = "authentik"$'\t'"deprovisioned"$'\t'"slug shop" ]
   [ "${lines[1]}" = "glitchtip"$'\t'"deprovisioned"$'\t'"project partitia/shop" ]
   [ "${#lines[@]}" -eq 2 ]
@@ -909,14 +959,14 @@ EOF
   [ ! -e "$XDG_CONFIG_HOME/pcm/containers/telemetry/local.env" ]
   PCM_FAIL=glitchtip run --separate-stderr "$CNFS" services --down
   [ "$status" -eq 1 ]
-  [ "${lines[1]}" = "glitchtip"$'\t'"failed"$'\t'"pcm deprovision glitchtip exited 1" ]
+  [ "${lines[1]}" = "glitchtip"$'\t'"failed"$'\t'"pcm unbind glitchtip exited 1" ]
 }
 
 @test "services fails a row when pcm fails, and refuses an unknown secrets store" {
   services_app
   PCM_FAIL=authentik run --separate-stderr "$CNFS" services
   [ "$status" -eq 1 ]
-  [ "${lines[0]}" = "authentik"$'\t'"failed"$'\t'"pcm provision authentik exited 1" ]
+  [ "${lines[0]}" = "authentik"$'\t'"failed"$'\t'"pcm bind authentik exited 1" ]
   [ "${lines[2]}" = "glitchtip"$'\t'"provisioned"$'\t'"error_dsn in config/partitia_telemetry.local.yml" ]
   : > "$CALLS"
   CNFS_SECRETS_STORE=vault run "$CNFS" services
@@ -1273,4 +1323,48 @@ EOF2
   run "$CNFS" bootstrap --url http://localhost:3000/x
   [ "$status" -eq 64 ]
   ! grep -q bootstrap "$CALLS"
+}
+
+@test "next: hints after new, services, server (an app with partitia-iam) and bootstrap; -q none" {
+  export CNFS_APPS_HOME="$HOME/apps"
+  run "$CNFS" new demo
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "next: cnfs services demo" ]
+  run "$CNFS" new demo2 -q
+  [[ "$output" != *"next:"* ]]
+  unset CNFS_APPS_HOME
+
+  # services: on stderr, stdout stays the table; none after --down or a failure
+  services_app
+  run --separate-stderr "$CNFS" services
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"next:"* ]]
+  [[ "$stderr" == *"next: cnfs server"* ]]
+  run --separate-stderr "$CNFS" services --down
+  [[ "$stderr" != *"next:"* ]]
+  PCM_FAIL=glitchtip run --separate-stderr "$CNFS" services
+  [ "$status" -eq 1 ]
+  [[ "$stderr" != *"next:"* ]]
+
+  # server: bootstrap, on the port it serves, only with partitia-iam
+  mkdir -p "$HOME/app/config"
+  touch "$HOME/app/config/application.rb"
+  cd "$HOME/app"
+  run "$CNFS" server 4125
+  [[ "$output" != *"next:"* ]]
+  echo "    partitia-iam (0.1.0)" > Gemfile.lock
+  CNFS_PORT=4125 run "$CNFS" server 4125
+  [ "${lines[-1]}" = "next: cnfs bootstrap" ]
+  run "$CNFS" server 4126
+  [[ "$output" == *"next: cnfs bootstrap --url http://localhost:4126"* ]]
+
+  # bootstrap: smoke, on stderr (stdout is ROOT=, LINK_TOKEN=, LOGIN_URL=)
+  smoke_app
+  cd "$HOME/shop"
+  run --separate-stderr "$CNFS" bootstrap
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"LINK_TOKEN="* && "$output" != *"next:"* ]]
+  [[ "$stderr" == *"next: cnfs smoke"* ]]
+  run --separate-stderr "$CNFS" bootstrap --tenant acme
+  [[ "$stderr" == *"next: cnfs smoke --host acme.localhost"* ]]
 }

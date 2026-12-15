@@ -51,9 +51,10 @@ EX_UNAVAIL=69
 
 # shellcheck disable=SC2034 # read by cli.sh
 CLI_TOOL=cnfs
-# Help in sections, coloured on a terminal (cli.sh's HELP STYLES)
 # shellcheck disable=SC2034 # read by cli.sh
-CLI_HELP_STYLE=sections
+CLI_DESCRIPTION="Rails apps and engines on Partitia: make, serve, sign in, check, CI"
+# shellcheck disable=SC2034 # read by cli.sh
+CLI_COMMON="new services server bootstrap smoke list"
 # The version is the package's (cli.sh reads package.yml, the file the push hook bumps)
 cli_package_version
 # The STATUS words of cnfs's lists, coloured on a terminal (table.sh): done is green, broken red,
@@ -65,52 +66,62 @@ mismatch=31 missing=31"
 
 _app=(--arg "[app]: An app in CNFS_APPS_HOME (default: the one you are in)")
 
-cli_cmd new "Create a Rails app in CNFS_APPS_HOME from a recipe
+cli_section "An app, from new to signed in" --steps
+cli_cmd new "Create a Rails app from a recipe, in CNFS_APPS_HOME
 
-The recipe answers the templates (~/.config/rails): <recipe>.yml in CNFS_RECIPES_PATH's dirs,
-else CNFS_APPS_HOME, else ~/.config/rails/recipes (single, multi: the partitia engines, wired),
-and <name>.yml beside the app; a <name>.sh there runs instead of rails new. Options cnfs does
-not know go on to rails new." \
+rails new with the templates in ~/.config/rails, answered by the recipe: <recipe>.yml from the
+first of CNFS_RECIPES_PATH's dirs, CNFS_APPS_HOME and ~/.config/rails/recipes (the shipped
+single and multi: the partitia engines, wired) that has it. <name>.yml beside the app is read
+too, and a <name>.sh there runs instead of rails new. With one word, it is the app's name and
+there is no recipe. Options cnfs does not know go on to rails new. Through the shell function
+you are left in the new app. Recipes: cnfs help recipes." \
   --opt "-f --force: Replace an app that is already there" \
-  --passthrough \
-  --arg "[recipe]: A recipe's name (cnfs list shows those not made yet)" \
-  --arg "name: The app's directory in CNFS_APPS_HOME" \
-  --example "cnfs new single blog" \
-  --example "cnfs new mygtd  # mygtd.yml is the recipe"
-cli_cmd list "The apps, and the recipes not made yet
-
-STATUS created, or not created (a recipe in CNFS_APPS_HOME or CNFS_RECIPES_PATH with no app).
-RECIPE is what the app was made from: recorded in its partitia.yml, else <name>.yml." \
-  --alias ls \
-  --table "APP:app STATUS:status RECIPE:recipe PATH:path" \
-  --example "cnfs list --status=created" \
-  --example "cnfs ls 'test*' --json"
-cli_cmd path "Print an app's dir, or an engine's dummy (and back)
-
-Without an app: in an engine, its dummy (spec/dummy); in the dummy, the engine." "${_app[@]}"
-cli_cmd cd "Change to what path prints (needs ~/.config/sh/cnfs.sh)" "${_app[@]}"
-cli_cmd server "Run the app, or an engine's dummy, on CNFS_BIND
-
-Through bin/dev when there is one, under fnox exec when the app has a fnox.toml. Without a
-port, the first free one from CNFS_PORT." \
-  --alias s --arg "[port]: The port (default: the first free one from CNFS_PORT)" \
-  --example "cnfs server" \
-  --example "cnfs s 3100"
-cli_cmd log "Follow the app's log" \
-  --arg "[env]: development (default), test or production; a prefix will do" \
-  --example "cnfs log p  # production"
+  --passthrough --arg "[recipe]: A recipe's name (cnfs list shows them)" --arg "name: The app's name" \
+  --example "cnfs new multi shop  # the multi recipe, as CNFS_APPS_HOME/shop" \
+  --example "cnfs new mygtd  # reads mygtd.yml beside it" \
+  --example "cnfs new demo --css=tailwind  # no recipe; --css goes on to rails new" \
+  --example "cnfs new multi shop -f  # make shop again, replacing it"
 cli_cmd services "Provision the pcm services the app's engines declare
 
-The engines' gemspec metadata partitia.services, through pcm provision. Secrets go to
-CNFS_SECRETS_STORE, never to the screen. Exit 1 if any failed or disagree." \
-  --opt "--down: Deprovision them instead (pcm deprovision; starts nothing)" "${_app[@]}" \
+Boots the app in development, reads each bundled engine's partitia.services (gemspec
+metadata) and binds each service to the app through pcm bind: authentik (an OIDC client, its
+callback on CNFS_HOST), glitchtip (a project and its DSN), telemetry (Grafana's dashboards
+dir). One row each: SERVICE STATUS DETAIL. Secrets go to CNFS_SECRETS_STORE, never to the
+screen. The app is [app] in CNFS_APPS_HOME, else the one you are in. Exit 1 if any failed or
+disagrees with the app's config. More: cnfs help services." \
+  --opt "--down: Deprovision them instead (pcm unbind; starts nothing)" "${_app[@]}" \
   --table "SERVICE:service STATUS:status DETAIL:detail" \
-  --example "cnfs services" \
-  --example "cnfs services --down"
-cli_cmd smoke "Check the app as served: sign-in, errors and traces
+  --example "cnfs services shop" \
+  --example "cnfs services --down  # unbind the app you are in"
+cli_cmd server "Run the app, or an engine's dummy, on the first free port
 
-The D6 acceptance, cheap (cnfs services ran, cnfs server is serving it): /up, /auth/login to
-the IdP, a forced error in GlitchTip, a trace in Tempo. Exit 1 if any fail." \
+The app you are in (in an engine: its dummy), bound to CNFS_BIND, on [port] or the first free
+port from CNFS_PORT up; through bin/dev when there is one, else rails server; under fnox exec
+when the app has a fnox.toml. It prints the address the browser uses,
+http://CNFS_HOST:<port>." \
+  --alias s --arg "[port]: The port (default: the first free one from CNFS_PORT)" \
+  --example "cnfs server" \
+  --example "cnfs s 4000"
+cli_cmd bootstrap "The first sign-in: a one-time URL that claims root
+
+Runs bin/rails partitia:iam:bootstrap with the app's address (URL=http://CNFS_HOST:CNFS_PORT,
+a tenant's subdomain with --tenant). It prints ROOT= (claimed or unclaimed), and while root is
+unclaimed LINK_TOKEN= and LOGIN_URL=: sign in there once to claim root (a secret: single use).
+The app is [app] in CNFS_APPS_HOME, else the one you are in. Tenants: cnfs help tenants." \
+  --opt "--tenant SUBDOMAIN: A multi-tenant app's tenant (platform: the platform database)" \
+  --opt "--url URL: The app's base URL the browser uses (default http://CNFS_HOST:CNFS_PORT, the tenant's subdomain on it)" \
+  "${_app[@]}" \
+  --example "cnfs bootstrap" \
+  --example "cnfs bootstrap --tenant acme  # at http://acme.localhost:3000" \
+  --example "cnfs bootstrap --url http://localhost:3001  # server took 3001"
+cli_cmd smoke "Check the served app: /up, sign-in, errors, traces
+
+The D6 acceptance, cheap, against the app as served (after cnfs services, while cnfs server
+runs): /up answers, /auth/login redirects to the IdP, a forced error lands in GlitchTip, a
+trace in Tempo. One row each: CHECK STATUS DETAIL. --login also signs in through Authentik,
+headless, as its bootstrap admin, to the app's /me (claiming an unclaimed root with its
+bootstrap link token). The app is [app] in CNFS_APPS_HOME, else the one you are in. Exit 1 if
+any fail." \
   --opt "--url URL: The app's base URL (default http://CNFS_HOST:CNFS_PORT)" \
   --opt "--timeout SECONDS: How long to wait for GlitchTip and Tempo (default CNFS_SMOKE_TIMEOUT)" \
   --opt "--login: Also sign in through Authentik, headless, as its bootstrap admin, to /me" \
@@ -118,87 +129,269 @@ the IdP, a forced error in GlitchTip, a trace in Tempo. Exit 1 if any fail." \
   "${_app[@]}" \
   --table "CHECK:check STATUS:status DETAIL:detail" \
   --example "cnfs smoke --login" \
-  --example "cnfs smoke --host acme.localhost  # a multi-tenant app's tenant" \
+  --example "cnfs smoke --login --host acme.localhost  # a tenant of a multi-tenant app" \
   --example "cnfs smoke --status=^ok  # only what did not pass"
-cli_cmd bootstrap "The first sign-in: the root principal and its one-time link
 
-bin/rails partitia:iam:bootstrap with the app's address (URL=http://CNFS_HOST:CNFS_PORT, a
-tenant's with --tenant). It prints ROOT=, and while root is unclaimed LINK_TOKEN= and LOGIN_URL=,
-the URL to sign in once at (a secret: single use)." \
-  --opt "--tenant SUBDOMAIN: A multi-tenant app's tenant (platform: the platform database)" \
-  --opt "--url URL: The app's base URL the browser uses (default http://CNFS_HOST:CNFS_PORT)" \
-  "${_app[@]}" \
-  --example "cnfs bootstrap" \
-  --example "cnfs bootstrap --tenant acme"
-cli_cmd ci "Run what the repo's CI runs, in a throwaway Linux container
+cli_section Apps
+cli_cmd list "Apps in CNFS_APPS_HOME, and the recipes not made yet
 
-.github/workflows/ci.yml's RUBY_VERSION and gem matrix, in pcm's ruby-ci. Only committed work is
-tested, as in CI. Patterns pick gems from the matrix (default: all of it)." \
-  --table "GEM:gem STATUS:status SPECS:specs LINT:lint" \
-  --example "cnfs ci" \
-  --example "cnfs ci 'iam*' cognito"
-cli_group engine "Rails engines: make them, the catalog, the contract"
-cli_cmd "engine new" "Create a mountable engine with an RSpec dummy
+APP STATUS RECIPE PATH: STATUS created or not created; RECIPE what the app was made from (as
+its partitia.yml records it), else the <name>.sh or <name>.yml beside it, else a recipe of its
+name in CNFS_RECIPES_PATH. The recipes in CNFS_APPS_HOME and CNFS_RECIPES_PATH are listed
+too." \
+  --alias ls \
+  --table "APP:app STATUS:status RECIPE:recipe PATH:path" \
+  --example "cnfs list" \
+  --example "cnfs list --status=created" \
+  --example "cnfs ls 'test*' --json"
+cli_cmd path "Print an app's dir, or an engine's dummy (and back)
 
-In the current dir, with the templates; the dummy is spec/dummy. Options cnfs does not know go
-on to rails plugin new." \
+With an app's name: its dir in CNFS_APPS_HOME. Without: in an engine's dummy (spec/dummy or
+test/dummy), the engine's root; elsewhere in an engine, its dummy." \
+  --arg "[app]: An app in CNFS_APPS_HOME" \
+  --example "cnfs path shop" \
+  --example "cnfs path  # in an engine: its dummy; in the dummy: the engine"
+cli_cmd cd "Change to what path prints (needs the cnfs shell function)
+
+The function is ~/.config/sh/20-tools/cnfs.sh's; without it, cd only says so." \
+  --arg "[app]: An app in CNFS_APPS_HOME" \
+  --example "cnfs cd shop" \
+  --example "cnfs cd  # between an engine and its dummy"
+cli_cmd log "Follow the app's log: development, test or production
+
+tail -F of log/<env>.log in the app you are in (made when missing). A prefix will do; the
+default is development." \
+  --arg "[env]: development, test or production (default development)" \
+  --example "cnfs log" \
+  --example "cnfs log test" \
+  --example "cnfs log p  # production"
+
+cli_section "Engines and CI"
+cli_group engine "Rails engines: new, the catalog, the contract"
+cli_cmd "engine new" "Create a mountable engine with an RSpec dummy, here
+
+rails plugin new with the templates in ~/.config/rails: a mountable engine with its dummy app
+in spec/dummy, in the current dir. Options cnfs does not know go on to rails plugin new.
+Through the shell function you are left in the new engine. Engines: cnfs help engines." \
   --opt "--full: Full but not mountable (no isolate_namespace)" \
   --opt "--plain: Neither full nor mountable, no dummy" \
-  --passthrough --arg "name: The gem's name (appwork-crm)" \
-  --example "cnfs engine new appwork-crm"
-cli_cmd "engine list" "The engine catalog: what recipes resolve against
+  --passthrough --arg "name: The engine's dir and name" \
+  --example "cnfs engine new billing" \
+  --example "cnfs engine new reports --full"
+cli_cmd "engine list" "The engine catalog that recipes resolve against
 
-Every gem-local-linked partitia and appwork engine and its gemspec metadata (partitia.requires,
-tenancy, tables, provides, install_after, services, notes). STATUS ok, invalid (NOTES says why)
-or uncatalogued (no partitia.tenancy). --json and --columns add install_after, installer, dir." \
+Every gem-local-linked partitia and appwork engine and its gemspec metadata
+(partitia.requires, tenancy, tables, provides, install_after, services, notes): ENGINE
+STATUS TENANCY TABLES REQUIRES PROVIDES SERVICES NOTES; --json and --columns add
+install_after, installer and dir. STATUS ok, invalid (NOTES says why) or uncatalogued (no
+partitia.tenancy)." \
   --alias ls \
   --table "ENGINE:engine STATUS:status TENANCY:tenancy TABLES:tables[] REQUIRES:requires[] PROVIDES:provides[] SERVICES:services[] NOTES:notes :install_after[] :installer :dir" \
+  --example "cnfs engine list" \
   --example "cnfs engine ls --tenancy=single" \
   --example "cnfs engine ls --requires='*ui' --columns=engine,dir" \
+  --example "cnfs engine list --columns=engine,status,services" \
   --example "cnfs engine ls --status=^ok"
 cli_cmd "engine check" "Check the repo's gems against the engine contract
 
-Partitia's ARCHITECTURE.md, in any engine family (each gem's <prefix>-<dir>.gemspec): what failed
-or warns, and with --all what passes too. Patterns pick gem dirs (default: every one). Exit 1 if
-any fail." \
+The contract is partitia's ARCHITECTURE.md; any engine family will do (partitia, appwork: the
+prefix is each gem's <prefix>-<dir>.gemspec). GEM STATUS CHECK DETAIL: what fails or warns
+(--all: every check). Patterns pick gem dirs (default: every one); one that names none is a
+usage error. Exit 1 if any fail. Engines: cnfs help engines." \
   --opt "-a --all: Also list the checks that pass" \
   --table "GEM:gem STATUS:status CHECK:check DETAIL:detail" \
   --example "cnfs engine check" \
-  --example "cnfs engine check crm gtd --all" \
+  --example "cnfs engine check iam cognito --all" \
   --example "cnfs engine check --status=fail"
+cli_cmd ci "Run the repo's CI in a throwaway Linux container
+
+What .github/workflows/ci.yml runs (its RUBY_VERSION and gem matrix), in pcm's ruby-ci
+container: GEM STATUS SPECS LINT. Only committed work is tested, as in CI. Patterns pick gems
+from the matrix (default: all of it); one that names none is a usage error. Exit 1 if any
+fail." \
+  --table "GEM:gem STATUS:status SPECS:specs LINT:lint" \
+  --example "cnfs ci" \
+  --example "cnfs ci 'iam*' cognito"
 cli_group template "The Rails templates in ~/.config/rails"
 cli_cmd "template list" "The templates, partials left out" --alias ls \
-  --table "TEMPLATE:template PATH:path"
-cli_cmd "template apply" "Apply a template to the app, or an engine's dummy" \
+  --table "TEMPLATE:template PATH:path" \
+  --example "cnfs template list"
+cli_cmd "template apply" "Apply a template to the app, or an engine's dummy
+
+bin/rails app:template with ~/.config/rails/templates/<template>.rb (else <template>.rb
+beside them), in the app you are in. Other options go on to it." \
   --passthrough --arg "template: A template's name (cnfs template list)" \
-  --example "cnfs template apply ui"
+  --example "cnfs template apply dev"
+cli_section "Settings and help"
 ! declare -F anfs_config_declare >/dev/null || anfs_config_declare
 cli_standard
 
+# The manual is in the topics (cnfs help topics); --help only points there
 cli_help_epilogue() {
-  cat <<'EOF'
-Through the shell function (~/.config/sh/cnfs.sh), `cd` changes dir and `new` and
-`engine new` leave you in what they made.
+  echo "New here: cnfs help getting-started. Settings: cnfs help settings."
+}
 
-Settings (~/.config/cnfs/cnfs.env documents them; this machine's in cnfs.local.env;
-the environment wins; cnfs config ls shows them):
+cli_topic getting-started "A new app, from nothing to signed in and smoke-tested"
+cli_topic recipes "What a recipe is, where cnfs new finds it, the engine catalog"
+cli_topic services "Engines' services, how cnfs services binds them, secrets"
+cli_topic tenants "Multi-tenant apps: tenants as subdomains of localhost"
+cli_topic engines "The engine contract, the dummy app, moving between them"
+cli_topic settings "Every setting, and where they are kept"
+
+topic_getting_started() {
+  cat <<'TOPIC'
+An app's life is five commands, in order (each one's --help has more):
+
+1. cnfs new multi shop
+   rails new with the templates and the multi recipe (the partitia engines,
+   wired), as CNFS_APPS_HOME/shop. Needs rails (ppm install rails). Through
+   the shell function you are left in shop.
+2. cnfs services shop
+   Binds the services its engines declare (authentik, glitchtip,
+   telemetry) through pcm, and stores their settings and secrets for the
+   app. Needs pcm. A row per service: SERVICE STATUS DETAIL.
+3. cnfs server
+   In the app: serves it on the first free port from CNFS_PORT (3000), and
+   prints its address, http://localhost:3000. It runs until you stop it:
+   the next steps go in another shell.
+4. cnfs bootstrap
+   The first sign-in: prints ROOT=unclaimed and a LOGIN_URL= to sign in at
+   once, which makes you root. A secret: single use.
+5. cnfs smoke
+   Checks the app as served: /up, the sign-in redirect, an error in
+   GlitchTip, a trace in Tempo. A row per check: CHECK STATUS DETAIL.
+   --login signs in too, headless.
+
+new, services, bootstrap and server (in an app with partitia-iam) end
+with the next step: next: .... Then cnfs log follows the log, cnfs list
+shows your apps, cnfs cd shop goes back to one.
+TOPIC
+}
+
+topic_recipes() {
+  cat <<'TOPIC'
+A recipe answers the templates' questions for cnfs new: which engines, and
+how they are set up. It is a file, <recipe>.yml; cnfs new <recipe> <name>
+takes the first one found in:
+
+  1. CNFS_RECIPES_PATH's dirs, in order (e.g. a testbed's recipes/)
+  2. CNFS_APPS_HOME
+  3. ~/.config/rails/recipes, the shipped ones: single (one tenant) and
+     multi (multi-tenant), the partitia engines, wired
+
+Beside the app, in CNFS_APPS_HOME:
+  <name>.yml   merged over the recipe, for this app alone
+  <name>.sh    runs instead of rails new (CNFS_APP and CNFS_RECIPE set):
+               an app's own setup script
+
+A recipe names engines; the engine catalog (~/.config/rails/catalog.rb,
+over the engines' gemspec metadata) resolves the rest: what each one
+requires and the order they install in. cnfs engine list shows it.
+cnfs list shows the apps and the recipes not made yet; the recipe an app
+was made from is recorded in its partitia.yml.
+TOPIC
+}
+
+topic_services() {
+  cat <<'TOPIC'
+An engine declares the services it needs in its gemspec metadata,
+partitia.services (e.g. "authentik"). cnfs services boots the app in
+development, collects them from every bundled engine, and binds each to the
+app through pcm (pcm bind <service> --as cnfs/<app>):
+
+  authentik   an OIDC client for the app, its callback
+              http://CNFS_HOST:CNFS_PORT/<cognito mount>/callback. The
+              issuer and client id are checked against the app's config:
+              a difference is a row "mismatch" (exit 1)
+  glitchtip   a project, partitia/<app>; its DSN is a secret
+  telemetry   points Grafana at the engine's dashboards/ dir (once)
+
+Secrets never reach the screen; they go to CNFS_SECRETS_STORE:
+  local  config/partitia_<engine>.local.yml in the app (development only;
+         /config/*.local.yml is added to its .gitignore)
+  fnox   fnox set, in the app's fnox.toml, as PARTITIA_<ENGINE>_<KEY>
+         (CNFS_FNOX_PROVIDER picks the provider); cnfs server then runs
+         under fnox exec
+
+CNFS_HOST is the host the browser reaches the app and Authentik on: not
+localhost (another machine's browser), the issuer is written to
+config/partitia_cognito.local.yml too, as Authentik's issuer follows the
+request's host. cnfs services --down unbinds them and removes what it
+stored. Run it again after changing CNFS_HOST or CNFS_PORT.
+TOPIC
+}
+
+topic_tenants() {
+  cat <<'TOPIC'
+A multi-tenant app (the multi recipe, partitia-tenanted) serves each tenant
+on a subdomain: acme.localhost:3000. Any *.localhost name resolves to this
+machine by itself, so on localhost tenants need no setup: cnfs services
+registers one callback for every subdomain.
+
+The apex (localhost:3000) is the platform, and no sign-in: /auth/login
+answers 404 there. Sign in on a tenant:
+
+  cnfs bootstrap --tenant acme       a sign-in URL on acme.localhost
+  cnfs bootstrap --tenant platform   the platform database (no URL)
+  cnfs smoke --login --host acme.localhost
+
+Over an IP (CNFS_HOST=172.31.16.185, for a browser on another machine) a
+subdomain needs wildcard DNS, which is not supported yet: services
+registers no tenant callbacks, and bootstrap --tenant refuses (--url gives
+the address yourself).
+TOPIC
+}
+
+topic_engines() {
+  cat <<'TOPIC'
+An engine is a gem: cnfs engine new <name> makes a mountable Rails engine
+with the templates, and its dummy app in spec/dummy, which is how it runs
+and is tested on its own. The dummy is an app to cnfs: in the engine,
+cnfs server, log, services and smoke act on it.
+
+cnfs path (and cnfs cd) goes between the two: from the dummy to the engine's
+root, from anywhere else in the engine to its dummy.
+
+cnfs engine check holds a repo's gems to the engine contract (partitia's
+ARCHITECTURE.md), in any engine family (partitia, appwork: the prefix of
+each <prefix>-<dir>.gemspec): the gem's name and namespace (section 1),
+what it registers (3), its install generator (5), headless and views (8),
+its catalog metadata (9), and CI: the matrix, the lockfile's platforms,
+required_ruby_version, the test schema (10).
+
+cnfs engine list is the catalog the recipes resolve against: each linked
+engine's metadata. cnfs ci runs the repo's CI workflow in a container, on
+what is committed.
+TOPIC
+}
+
+topic_settings() {
+  cat <<'TOPIC'
+~/.config/cnfs/cnfs.env documents every setting; this machine's values go
+in cnfs.local.env beside it (cnfs config set NAME=value); the environment
+wins over both. cnfs config list shows each one's value and where it is
+from.
+
   CNFS_APPS_HOME      Where apps are made and their recipes are
                       (default ~/.local/share/cnfs/apps)
-  CNFS_RECIPES_PATH   More dirs of recipes, colon-separated, looked in first
-                      (e.g. a testbed's recipes/); then CNFS_APPS_HOME, then
-                      the shipped ones (~/.config/rails/recipes)
+  CNFS_RECIPES_PATH   More dirs of recipes, colon-separated, looked in
+                      first (e.g. a testbed's recipes/); then
+                      CNFS_APPS_HOME, then the shipped ones
+                      (~/.config/rails/recipes)
   CNFS_BIND           The address the server binds (default 0.0.0.0)
-  CNFS_HOST           The host the browser reaches the app and Authentik on
-                      (default localhost; the server's IP for a browser on
-                      another machine): services registers the callback and
-                      issuer on it, server, smoke and bootstrap use it
-  CNFS_PORT           The first port the server tries (default 3000); services
-                      registers http://CNFS_HOST:<it>/<cognito mount>/callback,
-                      and with tenanted on localhost
+  CNFS_HOST           The host the browser reaches the app and Authentik
+                      on (default localhost; the server's IP for a
+                      browser on another machine): services registers
+                      the callback and issuer on it, server, smoke and
+                      bootstrap use it
+  CNFS_PORT           The first port the server tries (default 3000);
+                      services registers
+                      http://CNFS_HOST:<it>/<cognito mount>/callback, and
+                      with tenanted on localhost
                       http://<any subdomain>.localhost:<it>/...
   CNFS_SECRETS_STORE  Where services puts secrets: local (default;
-                      config/partitia_<engine>.local.yml, gitignored) or fnox
-                      (fnox set, in the app's fnox.toml)
+                      config/partitia_<engine>.local.yml, gitignored) or
+                      fnox (fnox set, in the app's fnox.toml)
   CNFS_FNOX_PROVIDER  The fnox provider for fnox (default: fnox's default)
   CNFS_SMOKE_TIMEOUT  Seconds smoke waits for an error in GlitchTip and a
                       trace in Tempo (default 120; Tempo takes about 30)
@@ -206,8 +399,10 @@ the environment wins; cnfs config ls shows them):
   CNFS_LOGIN_PASSWORD Its password (default: authentik's bootstrap one,
                       AUTHENTIK_BOOTSTRAP_PASSWORD, read through pcm exec)
 
-`server` runs under `fnox exec` when the app has a fnox.toml.
-EOF
+cnfs server runs under fnox exec when the app has a fnox.toml. Through the
+shell function (~/.config/sh/20-tools/cnfs.sh), cnfs cd changes dir, and
+cnfs new and cnfs engine new leave you in what they made.
+TOPIC
 }
 
 die()  { anfs_die "$@"; }
@@ -345,6 +540,7 @@ cmd_new() {
 
   [[ -d "$dir" ]] || die "no app at $(anfs_display "$dir") afterwards"
   _cd_to "$dir"
+  anfs_next "cnfs services $name"
 }
 
 cmd_list() {
@@ -413,6 +609,7 @@ cmd_server() {
     fi
   fi
   anfs_info "$(anfs_display "$app") on http://$CNFS_HOST:$port (bound to $CNFS_BIND)"
+  _server_next "$app" "$port"
   if [[ -x bin/dev ]]; then
     # rails server reads BINDING, so it holds through foreman and Procfile.dev
     BINDING="$CNFS_BIND" PORT="$port" exec "${under[@]}" bin/dev
@@ -422,6 +619,17 @@ cmd_server() {
     exec "${under[@]}" bin/rails server -b "$CNFS_BIND" -p "$port"
   fi
   exec "${under[@]}" rails server -b "$CNFS_BIND" -p "$port"
+}
+
+# next: after server, for an app with partitia-iam (an engine's dummy: in the engine's
+# Gemfile.lock): bootstrap, on the port it is served on
+_server_next() {
+  local app="$1" port="$2" lock=Gemfile.lock
+  case "$app" in */spec/dummy | */test/dummy) lock="${app%/*/dummy}/Gemfile.lock" ;; esac
+  grep -qs 'partitia-iam' "$app/Gemfile.lock" "$lock" || return 0
+  if [[ "$port" == "$CNFS_PORT" ]]; then anfs_next "cnfs bootstrap"
+  else anfs_next "cnfs bootstrap --url http://$CNFS_HOST:$port"
+  fi
 }
 
 cmd_log() {
@@ -808,7 +1016,7 @@ _svc_row() {
   case "$2" in failed | mismatch) SVC_FAILED=1 ;; esac
 }
 
-# pcm provision|deprovision <service> for the app, with settings $3...; stdout (the hook's
+# pcm bind|unbind <service> for the app, with settings $3...; stdout (the hook's
 # KEY=VALUE lines) into SVC_OUT. Returns pcm's status. pcm's progress goes to stderr as it is.
 _svc_pcm() {
   local verb="$1" svc="$2"
@@ -853,16 +1061,16 @@ _svc_authentik() {
   # use the browser's host too
   [[ "$CNFS_HOST" == localhost ]] || args+=("host=$CNFS_HOST")
   if $SVC_DOWN; then
-    _svc_pcm deprovision authentik "${args[@]}" || rc=$?
+    _svc_pcm unbind authentik "${args[@]}" || rc=$?
     if [[ $rc -eq 0 ]]; then
       local gone
       gone="$(_local_delete cognito issuer)" || gone=""
       _svc_row authentik deprovisioned "slug $SVC_SLUG${gone:+; issuer removed from $gone}"
-    else _svc_row authentik failed "pcm deprovision authentik exited $rc"; fi
+    else _svc_row authentik failed "pcm unbind authentik exited $rc"; fi
     return 0
   fi
-  _svc_pcm provision authentik "${args[@]}" || rc=$?
-  [[ $rc -eq 0 ]] || { _svc_row authentik failed "pcm provision authentik exited $rc"; return 0; }
+  _svc_pcm bind authentik "${args[@]}" || rc=$?
+  [[ $rc -eq 0 ]] || { _svc_row authentik failed "pcm bind authentik exited $rc"; return 0; }
 
   # Not secrets, and deterministic: the app's committed config should already say the same
   local issuer client_id what="" where=""
@@ -893,8 +1101,8 @@ _svc_authentik() {
 _svc_glitchtip() {
   local rc=0 args=(org=partitia "project=$SVC_SLUG")
   if $SVC_DOWN; then
-    _svc_pcm deprovision glitchtip "${args[@]}" || rc=$?
-    [[ $rc -eq 0 ]] || { _svc_row glitchtip failed "pcm deprovision glitchtip exited $rc"; return 0; }
+    _svc_pcm unbind glitchtip "${args[@]}" || rc=$?
+    [[ $rc -eq 0 ]] || { _svc_row glitchtip failed "pcm unbind glitchtip exited $rc"; return 0; }
     # The project is gone, so is its DSN: take it out of the store too
     local gone
     gone="$(_secret_delete telemetry error_dsn)" ||
@@ -902,10 +1110,10 @@ _svc_glitchtip() {
     _svc_row glitchtip deprovisioned "project partitia/$SVC_SLUG${gone:+; error_dsn removed from $gone}"
     return 0
   fi
-  _svc_pcm provision glitchtip "${args[@]}" || rc=$?
-  [[ $rc -eq 0 ]] || { _svc_row glitchtip failed "pcm provision glitchtip exited $rc"; return 0; }
+  _svc_pcm bind glitchtip "${args[@]}" || rc=$?
+  [[ $rc -eq 0 ]] || { _svc_row glitchtip failed "pcm bind glitchtip exited $rc"; return 0; }
   local dsn where
-  dsn="$(_svc_val DSN)" || { _svc_row glitchtip failed "pcm provision glitchtip printed no DSN"; return 0; }
+  dsn="$(_svc_val DSN)" || { _svc_row glitchtip failed "pcm bind glitchtip printed no DSN"; return 0; }
   where="$(_secret_put telemetry error_dsn "$dsn")" || { _svc_row glitchtip failed "error_dsn not stored ($CNFS_SECRETS_STORE)"; return 0; }
   _svc_row glitchtip provisioned "error_dsn in $where"
 }
@@ -1071,6 +1279,12 @@ cmd_services() {
   printf '%s' "$SVC_ROWS" | anfs_table
   [[ ${#order[@]} -gt 0 ]] || anfs_json_on || anfs_info "No engine in $(anfs_display "$SVC_APP") declares a service" >&2
   [[ $SVC_FAILED -eq 0 ]] || exit 1
+  # On stderr: stdout is the table
+  if ! $SVC_DOWN; then
+    if [[ -n "${1:-}" ]]; then anfs_next --err "cnfs cd $1 && cnfs server"
+    else anfs_next --err "cnfs server"
+    fi
+  fi
 }
 
 # --- smoke: the D6 acceptance, cheap (curl + pcm exec) -------------------------------------------
@@ -1410,8 +1624,20 @@ cmd_bootstrap() {
   SVC_APP="$(_app_arg "${1:-}")"
   cd "$SVC_APP"
   _need_rails
-  # Its stdout is the point (ROOT=, LINK_TOKEN=, LOGIN_URL=); its stderr says what to do
-  _smoke_bin_rails partitia:iam:bootstrap ${tenant:+TENANT=$tenant} ${url:+URL=$url}
+  # Its stdout is the point (ROOT=, LINK_TOKEN=, LOGIN_URL=); its stderr says what to do, and
+  # the next step
+  local rc=0
+  _smoke_bin_rails partitia:iam:bootstrap ${tenant:+TENANT=$tenant} ${url:+URL=$url} || rc=$?
+  [[ $rc -ne 0 ]] || _bootstrap_next "$tenant"
+  return "$rc"
+}
+
+# next: after bootstrap: smoke, on the tenant's host when there is one
+_bootstrap_next() {
+  if [[ -n "${CLI_OPT[url]:-}" ]]; then anfs_next --err "cnfs smoke --url ${CLI_OPT[url]%/}"
+  elif [[ -n "$1" && "$1" != platform ]]; then anfs_next --err "cnfs smoke --host $1.$CNFS_HOST"
+  else anfs_next --err "cnfs smoke"
+  fi
 }
 
 cmd_path() {
@@ -1445,7 +1671,7 @@ cmd_path() {
 }
 
 cmd_cd() {
-  die "cd requires the cnfs shell function (source ~/.config/sh/cnfs.sh)"
+  die "cd requires the cnfs shell function (source ~/.config/sh/20-tools/cnfs.sh)"
 }
 
 # What cli.sh asks for on a tab press (complete_<kind>): one candidate per line, quickly
