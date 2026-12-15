@@ -55,12 +55,62 @@ engine() {
 @test "help lists the commands, and an unknown one is a usage error" {
   run "$CNFS" help
   [ "$status" -eq 0 ]
-  [[ "$output" == *"template <list|apply>"* ]]
-  [[ "$output" == *"engine <new|list|check>"* ]]
-  [[ "$output" == *"services"* ]]
-  [[ "$output" == *"smoke"* ]]
+  [[ "$output" == *"An app, from new to signed in:"* ]]
+  [[ "$output" == *"1. new "* && "$output" == *"2. services "* && "$output" == *"5. smoke "* ]]
+  [[ "$output" == *"Engines and CI:"* ]]
+  [[ "$output" == *$'\n  engine '* && "$output" == *$'\n  template '* ]]
+  run "$CNFS" engine -h
+  [ "$status" -eq 0 ]
+  [[ "$output" == *$'\n  new '* && "$output" == *$'\n  check '* ]]
   run "$CNFS" bogus
   [ "$status" -eq 64 ]
+}
+
+@test "help: a summary line, and no line past 80 nor the settings prose in the top help" {
+  run "$CNFS" --help
+  [ "$status" -eq 0 ]
+  [[ "${lines[0]}" == "Rails apps and engines on Partitia"* ]]
+  [[ "$output" != *"CNFS_SMOKE_TIMEOUT"* ]]
+  [ "${#lines[@]}" -le 80 ]
+  local l
+  for l in "${lines[@]}"; do [ "${#l}" -le 80 ]; done
+  run "$CNFS" -h
+  [ "${#lines[@]}" -le 40 ]
+  run "$CNFS"
+  [ "${#lines[@]}" -le 15 ]
+}
+
+@test "help topics lists the topics, and each prints" {
+  run "$CNFS" help topics
+  [ "$status" -eq 0 ]
+  local t l list="$output"
+  for t in getting-started recipes services tenants engines settings; do
+    [[ "$list" == *"  $t "* ]]
+    run "$CNFS" help "$t"
+    [ "$status" -eq 0 ]
+    [ "${#lines[@]}" -gt 5 ]
+    for l in "${lines[@]}"; do [ "${#l}" -le 80 ]; done
+  done
+  run "$CNFS" help settings
+  [[ "$output" == *"CNFS_SMOKE_TIMEOUT"* && "$output" == *"cnfs config list"* ]]
+  run "$CNFS" help getting-started
+  [[ "$output" == *"1. cnfs new multi shop"* && "$output" == *"5. cnfs smoke"* ]]
+}
+
+@test "a command's --help shows its full description and examples; -h its summary" {
+  run "$CNFS" services --help
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "Provision the pcm services the app's engines declare" ]
+  [[ "$output" == *"Secrets go to CNFS_SECRETS_STORE"* ]]
+  [[ "$output" == *"\$ cnfs services shop"* ]]
+  run "$CNFS" new --help
+  # the description is wrapped: as one line
+  [[ "${output//$'\n'/ }" == *"a <name>.sh there runs instead of rails new"* ]]
+  [[ "$output" == *"\$ cnfs new multi shop"* ]]
+  run "$CNFS" services -h
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"Secrets go to"* ]]
+  [[ "$output" == *"(cnfs services --help)"* ]]
 }
 
 @test "template list leaves out partials; --json gives objects" {
@@ -1219,4 +1269,48 @@ EOF2
   run "$CNFS" bootstrap --url http://localhost:3000/x
   [ "$status" -eq 64 ]
   ! grep -q bootstrap "$CALLS"
+}
+
+@test "next: hints after new, services, server (an app with partitia-iam) and bootstrap; -q none" {
+  export CNFS_APPS_HOME="$HOME/apps"
+  run "$CNFS" new demo
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "next: cnfs services demo" ]
+  run "$CNFS" new demo2 -q
+  [[ "$output" != *"next:"* ]]
+  unset CNFS_APPS_HOME
+
+  # services: on stderr, stdout stays the table; none after --down or a failure
+  services_app
+  run --separate-stderr "$CNFS" services
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"next:"* ]]
+  [[ "$stderr" == *"next: cnfs server"* ]]
+  run --separate-stderr "$CNFS" services --down
+  [[ "$stderr" != *"next:"* ]]
+  PCM_FAIL=glitchtip run --separate-stderr "$CNFS" services
+  [ "$status" -eq 1 ]
+  [[ "$stderr" != *"next:"* ]]
+
+  # server: bootstrap, on the port it serves, only with partitia-iam
+  mkdir -p "$HOME/app/config"
+  touch "$HOME/app/config/application.rb"
+  cd "$HOME/app"
+  run "$CNFS" server 4125
+  [[ "$output" != *"next:"* ]]
+  echo "    partitia-iam (0.1.0)" > Gemfile.lock
+  CNFS_PORT=4125 run "$CNFS" server 4125
+  [ "${lines[-1]}" = "next: cnfs bootstrap" ]
+  run "$CNFS" server 4126
+  [[ "$output" == *"next: cnfs bootstrap --url http://localhost:4126"* ]]
+
+  # bootstrap: smoke, on stderr (stdout is ROOT=, LINK_TOKEN=, LOGIN_URL=)
+  smoke_app
+  cd "$HOME/shop"
+  run --separate-stderr "$CNFS" bootstrap
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"LINK_TOKEN="* && "$output" != *"next:"* ]]
+  [[ "$stderr" == *"next: cnfs smoke"* ]]
+  run --separate-stderr "$CNFS" bootstrap --tenant acme
+  [[ "$stderr" == *"next: cnfs smoke --host acme.localhost"* ]]
 }
