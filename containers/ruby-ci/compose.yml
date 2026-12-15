@@ -13,6 +13,9 @@ services:
     image: ${RUBY_CI_IMAGE}:${RUBY_CI_TAG}
     environment:
       BUNDLE_FROZEN: "true"
+      # As on GitHub Actions: a Rails test env's `config.eager_load = ENV["CI"].present?` then
+      # eager-loads every app/ file, so a file no spec touches still has to load
+      CI: "true"
     volumes:
       # The repo, read-only; the job clones it, so only what is committed is tested (as in CI)
       - ${RUBY_CI_SRC}:/src:ro
