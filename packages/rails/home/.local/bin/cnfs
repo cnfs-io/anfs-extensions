@@ -109,9 +109,10 @@ uses, http://CNFS_HOST:<port>." \
   --alias server --alias s \
   --opt "-d --detach: In the background; wait until it answers, print its URL" \
   --opt "-p --port PORT: This port (default: the first free one from CNFS_PORT)" \
+  --opt "--scratch: On a copy of its development database, migrated (cnfs db --help)" \
   "${_target[@]}" \
   --example "cnfs up  # the app you are in, or the engine's dummy" \
-  --example "cnfs up -d crm  # crm's dummy, in the background" \
+  --example "cnfs up -d crm --scratch  # crm's dummy, in the background, on a copy" \
   --example "cnfs up -p 4000"
 cli_cmd bootstrap "The first sign-in: a one-time URL that claims root
 
@@ -166,6 +167,25 @@ cli_cmd logs "Show a server's output: what cnfs up -d started" \
   "${_target[@]}" \
   --example "cnfs logs crm" \
   --example "cnfs logs -f"
+cli_group db "An app's or a dummy's development database: reset, migrate, schema"
+_scratch=(--opt "--scratch: On the scratch copy, tmp/cnfs/development.sqlite3 (made from the development database when missing)")
+cli_cmd "db reset" "Drop, create, load the schema, migrate, seed; refuses while open
+
+bin/rails partitia:dev:reset (partitia-dev) in development, the test database left alone. It
+refuses (75) while a process has the SQLite file open: a server would go on serving the old
+file. --scratch resets the copy instead, never the development database." \
+  "${_scratch[@]}" "${_target[@]}" \
+  --example "cnfs db reset crm --scratch" \
+  --example "cnfs down crm && cnfs db reset crm"
+cli_cmd "db migrate" "Run the pending migrations, in development" \
+  "${_scratch[@]}" "${_target[@]}" \
+  --example "cnfs db migrate --scratch"
+cli_cmd "db schema" "Rebuild db/schema.rb from the migrations, on a throwaway database
+
+bin/rails partitia:dev:schema: every migration (each engine's, through partitia-support's
+registry) run on an empty SQLite file, then dumped. No database of yours is opened." \
+  "${_target[@]}" \
+  --example "cnfs db schema crm"
 
 cli_section Apps
 cli_cmd list "Apps in CNFS_APPS_HOME, and the recipes not made yet
@@ -826,6 +846,14 @@ cmd_up() {
   _app_under "$app"
   anfs_info "$(anfs_display "$app") on http://$CNFS_HOST:$port (bound to $CNFS_BIND)" >&2
   : > "$log"
+  local scratch=""
+  if ${CLI_OPT[scratch]:-false}; then
+    _db_scratch "$app"
+    scratch="$DB_SCRATCH"
+    export DATABASE_URL="sqlite3:$scratch"
+    _db_rails "$app" db:migrate >> "$log" 2>&1 || die "db:migrate on the scratch copy failed ($(anfs_display "$log"))"
+    anfs_info "On $(anfs_display "$scratch"), migrated" >&2
+  fi
   # Tailwind's CSS, which bin/dev's watcher would build
   if [[ "${SERVER_CMD[*]}" != *bin/dev* ]] && _app_bundles "$app" tailwindcss-rails; then
     "${UNDER[@]}" "${SERVER_CMD[0]}" tailwindcss:build >> "$log" 2>&1 < /dev/null ||
@@ -834,8 +862,8 @@ cmd_up() {
 
   if ! ${CLI_OPT[detach]:-false}; then
     # In the foreground: exec keeps this pid, so the record holds it
-    printf 'dir=%s\nname=%s\npid=%s\npgid=\nport=%s\nlog=\nstarted=%s\n' \
-      "$app" "$(_app_name "$app")" "$$" "$port" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$f"
+    printf 'dir=%s\nname=%s\npid=%s\npgid=\nport=%s\nlog=\nstarted=%s\nscratch=%s\n' \
+      "$app" "$(_app_name "$app")" "$$" "$port" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$scratch" > "$f"
     _server_next "$app"
     PIDFILE="$dir/$key.pid" exec "${UNDER[@]}" "${SERVER_CMD[@]}"
   fi
@@ -845,8 +873,8 @@ cmd_up() {
   PIDFILE="$dir/$key.pid" nohup "${UNDER[@]}" "${SERVER_CMD[@]}" >> "$log" 2>&1 < /dev/null &
   pid=$!
   set +m
-  printf 'dir=%s\nname=%s\npid=%s\npgid=%s\nport=%s\nlog=%s\nstarted=%s\n' \
-    "$app" "$(_app_name "$app")" "$pid" "$pid" "$port" "$log" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$f"
+  printf 'dir=%s\nname=%s\npid=%s\npgid=%s\nport=%s\nlog=%s\nstarted=%s\nscratch=%s\n' \
+    "$app" "$(_app_name "$app")" "$pid" "$pid" "$port" "$log" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$scratch" > "$f"
   local rc=0
   _wait_up "$port" "$pid" || rc=$?
   case $rc in
@@ -932,6 +960,100 @@ cmd_logs() {
   [[ -n "$log" && -f "$log" ]] || die "$(_app_name "$app") runs in the foreground: its output is in its terminal"
   if ${CLI_OPT[follow]:-false}; then exec tail -n "$n" -F "$log"; fi
   exec tail -n "$n" "$log"
+}
+
+# --- db: the development database, through partitia-dev's rake tasks ---------------------------
+
+# bin/rails <task...> in app $1, in development, under its Ruby (_app_under); the test database
+# left alone (db:drop and db:create would do it too in development)
+_db_rails() {
+  local app="$1"
+  shift
+  _app_under "$app"
+  local -a rails=(rails)
+  [[ ! -x "$app/bin/rails" ]] || rails=(bin/rails)
+  (cd "$app" && RAILS_ENV=development SKIP_TEST_DATABASE=true "${UNDER[@]}" "${rails[@]}" "$@" < /dev/null)
+}
+
+_db_need_dev() {
+  _app_bundles "$1" partitia-dev ||
+    anfs_fail "$EX_UNAVAIL" "partitia-dev is not in $(_app_name "$1")'s bundle (its rake tasks do the work)"
+}
+
+# The scratch copy of app $1's development database, made when missing (partitia:dev:scratch),
+# into DB_SCRATCH
+_db_scratch() {
+  local app="$1" out
+  _db_need_dev "$app"
+  DB_SCRATCH="$app/tmp/cnfs/development.sqlite3"
+  out="$(SCRATCH="$DB_SCRATCH" _db_rails "$app" partitia:dev:scratch 2>&1)" ||
+    { echo "$out" | tail -n 15 >&2; die "partitia:dev:scratch failed in $(_app_name "$app")"; }
+}
+
+# The development database's SQLite file in app $1 (database.yml's development database:,
+# else storage/development.sqlite3)
+_db_dev_file() {
+  local app="$1" db
+  db="$(awk '/^development:/{f=1;next} f&&/^[^[:space:]#]/{exit} f&&/^[[:space:]]+database:/{sub(/^[[:space:]]+database:[[:space:]]*/,""); print; exit}' \
+    "$app/config/database.yml" 2>/dev/null || true)"
+  [[ -n "$db" && "$db" != *"<%"* ]] || db=storage/development.sqlite3
+  [[ "$db" == /* ]] || db="$app/$db"
+  echo "$db"
+}
+
+# Candidate for the anfs stdlib: the processes that have any of the files open, "<pid> <command>"
+# a line. lsof where there is one (macOS), else fuser (Debian has psmisc, not lsof)
+_file_holders() {
+  local f pid
+  local -a files=()
+  for f in "$@"; do [[ -e "$f" ]] && files+=("$f"); done
+  [[ ${#files[@]} -gt 0 ]] || return 0
+  {
+    if command -v lsof >/dev/null 2>&1; then
+      lsof -t -- "${files[@]}" 2>/dev/null || true
+    elif command -v fuser >/dev/null 2>&1; then
+      fuser "${files[@]}" 2>/dev/null | tr -s ' ' '\n' | grep -E '^[0-9]+$' || true
+    fi
+  } | sort -un | while read -r pid; do
+    [[ -n "$pid" ]] && echo "$pid $(ps -o command= -p "$pid" 2>/dev/null | cut -c1-60)"
+  done
+}
+
+cmd_db_reset() {
+  local app file holders
+  app="$(_app_target "${1:-}")"
+  _db_need_dev "$app"
+  if ${CLI_OPT[scratch]:-false}; then
+    _db_scratch "$app"
+    file="$DB_SCRATCH"
+    export DATABASE_URL="sqlite3:$file"
+  else
+    file="$(_db_dev_file "$app")"
+  fi
+  holders="$(_file_holders "$file" "$file-wal" "$file-shm")"
+  if [[ -n "$holders" ]]; then
+    echo "$holders" | sed 's/^/  pid /' >&2
+    anfs_fail 75 "$(anfs_display "$file") is open in the processes above: stop them first (cnfs down $(_app_name "$app")); a server would go on serving the old file"
+  fi
+  _db_rails "$app" partitia:dev:reset || die "partitia:dev:reset failed in $(_app_name "$app")"
+  anfs_item "$(anfs_display "$file")" reset
+}
+
+cmd_db_migrate() {
+  local app
+  app="$(_app_target "${1:-}")"
+  if ${CLI_OPT[scratch]:-false}; then
+    _db_scratch "$app"
+    export DATABASE_URL="sqlite3:$DB_SCRATCH"
+  fi
+  _db_rails "$app" db:migrate || die "db:migrate failed in $(_app_name "$app")"
+}
+
+cmd_db_schema() {
+  local app
+  app="$(_app_target "${1:-}")"
+  _db_need_dev "$app"
+  _db_rails "$app" partitia:dev:schema || die "partitia:dev:schema failed in $(_app_name "$app")"
 }
 
 cmd_log() {

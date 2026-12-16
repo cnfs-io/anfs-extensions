@@ -1575,3 +1575,72 @@ EOF2
   [[ "$output" == *"no app nope in ~/apps, nor an engine of that name"* ]]
 }
 
+
+# web_app with partitia-dev in its bundle; bin/rails records the task and what database it is on
+db_app() {
+  web_app
+  printf '    partitia-dev (0.1.0)\n' > "$HOME/web/Gemfile.lock"
+  cat > "$HOME/web/bin/rails" <<'EOF2'
+#!/usr/bin/env bash
+echo "$* RAILS_ENV=$RAILS_ENV SKIP_TEST_DATABASE=$SKIP_TEST_DATABASE SCRATCH=${SCRATCH:-} DATABASE_URL=${DATABASE_URL:-}" >> "$CALLS"
+[[ "$1" != partitia:dev:scratch ]] || { mkdir -p "${SCRATCH%/*}"; touch "$SCRATCH"; }
+EOF2
+  chmod +x "$HOME/web/bin/rails"
+  mkdir -p "$HOME/web/storage"
+  touch "$HOME/web/storage/development.sqlite3"
+  # lsof: $HOLDER has the file open
+  stub lsof <<'EOF2'
+[[ -n "${HOLDER:-}" ]] && echo "$HOLDER"
+exit 0
+EOF2
+}
+
+@test "db reset runs partitia:dev:reset in development, and refuses while a process has the file open" {
+  db_app
+  cd "$HOME/web"
+  run --separate-stderr "$CNFS" db reset
+  [ "$status" -eq 0 ]
+  grep -qx "partitia:dev:reset RAILS_ENV=development SKIP_TEST_DATABASE=true SCRATCH= DATABASE_URL=" "$CALLS"
+  : > "$CALLS"
+  sleep 30 & local holder=$!
+  HOLDER=$holder run --separate-stderr "$CNFS" db reset
+  kill "$holder"
+  [ "$status" -eq 75 ]
+  [[ "$stderr" == *"pid $holder sleep 30"* ]]
+  [[ "$stderr" == *"~/web/storage/development.sqlite3 is open in the processes above: stop them first (cnfs down web)"* ]]
+  [ ! -s "$CALLS" ]
+}
+
+@test "db --scratch works on tmp/cnfs/development.sqlite3, made by partitia:dev:scratch" {
+  db_app
+  cd "$HOME/web"
+  run --separate-stderr "$CNFS" db reset --scratch
+  [ "$status" -eq 0 ]
+  local s="$HOME/web/tmp/cnfs/development.sqlite3"
+  [ "$(sed -n 1p "$CALLS")" = "partitia:dev:scratch RAILS_ENV=development SKIP_TEST_DATABASE=true SCRATCH=$s DATABASE_URL=" ]
+  [ "$(sed -n 2p "$CALLS")" = "partitia:dev:reset RAILS_ENV=development SKIP_TEST_DATABASE=true SCRATCH= DATABASE_URL=sqlite3:$s" ]
+  : > "$CALLS"
+  run --separate-stderr "$CNFS" db migrate --scratch
+  [ "$(sed -n 2p "$CALLS")" = "db:migrate RAILS_ENV=development SKIP_TEST_DATABASE=true SCRATCH= DATABASE_URL=sqlite3:$s" ]
+  : > "$CALLS"
+  run --separate-stderr "$CNFS" db schema
+  [ "$(cat "$CALLS")" = "partitia:dev:schema RAILS_ENV=development SKIP_TEST_DATABASE=true SCRATCH= DATABASE_URL=" ]
+  # up --scratch: migrated first, then served on the copy
+  : > "$CALLS"
+  run --separate-stderr "$CNFS" up -d --scratch
+  [ "$status" -eq 0 ]
+  grep -qx "db:migrate RAILS_ENV=development SKIP_TEST_DATABASE=true SCRATCH= DATABASE_URL=sqlite3:$s" "$CALLS"
+  local i
+  for (( i = 0; i < 50; i++ )); do grep -q '^server' "$CALLS" && break; sleep 0.1; done
+  grep -q "^server -b 0.0.0.0 -p 4310 .*DATABASE_URL=sqlite3:$s" "$CALLS"
+  "$CNFS" down
+}
+
+@test "db needs partitia-dev in the bundle" {
+  db_app
+  : > "$HOME/web/Gemfile.lock"
+  cd "$HOME/web"
+  run "$CNFS" db reset
+  [ "$status" -eq 69 ]
+  [[ "$output" == *"partitia-dev is not in web's bundle"* ]]
+}
