@@ -1433,7 +1433,7 @@ EOF
   cd "$HOME/repo/one/lib"
   run --separate-stderr "$CNFS" test
   [ "$status" -eq 0 ]
-  [ "$output" = "one"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"-" ]
+  [[ "$output" == "one"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"-"$'\t'[0-9]*.[0-9]s ]]
   [ "$(cat "$CALLS")" = "mise exec ruby@4.0.7 --"$'\n'"bundle exec rspec in one RUBYLIB=unset" ]
   [[ "$stderr" == *"Ruby 4.0.7: one"* ]]
   [ -f "$XDG_STATE_HOME/cnfs/test/one.rspec.log" ]
@@ -1442,8 +1442,8 @@ EOF
   : > "$CALLS"
   run --separate-stderr "$CNFS" test --rubocop
   [ "$status" -eq 0 ]
-  [ "${lines[0]}" = "one"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"no offenses" ]
-  [ "${lines[1]}" = "two"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"no offenses" ]
+  [[ "${lines[0]}" == "one"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"no offenses"$'\t'[0-9]*.[0-9]s ]]
+  [[ "${lines[1]}" == "two"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"no offenses"$'\t'[0-9]*.[0-9]s ]]
   grep -qx "bundle exec rubocop in two RUBYLIB=unset" "$CALLS"
   # CNFS_RUBY wins over the workflow's
   : > "$CALLS"
@@ -1456,12 +1456,12 @@ EOF
   cd "$HOME/repo"
   FAIL_GEM=two run --separate-stderr "$CNFS" test
   [ "$status" -eq 1 ]
-  [ "${lines[1]}" = "two"$'\t'"failed"$'\t'"3 examples, 1 failure"$'\t'"-" ]
+  [[ "${lines[1]}" == "two"$'\t'"failed"$'\t'"3 examples, 1 failure"$'\t'"-"$'\t'[0-9]*.[0-9]s ]]
   [[ "$stderr" == *"two: rspec failed (~/.local/state/cnfs/test/two.rspec.log)"* ]]
   [[ "$stderr" == *"rspec ./spec/models/x_spec.rb:12 # X works"* ]]
   FAIL_GEM=one run --separate-stderr "$CNFS" lint one
   [ "$status" -eq 1 ]
-  [ "$output" = "one"$'\t'"failed"$'\t'"-"$'\t'"2 offenses" ]
+  [[ "$output" == "one"$'\t'"failed"$'\t'"-"$'\t'"2 offenses"$'\t'[0-9]*.[0-9]s ]]
   ! grep -q 'rspec' <(grep "in one" "$CALLS" | tail -n 1)
   # bin/rubocop when the gem has one
   mkdir -p one/bin
@@ -1470,6 +1470,48 @@ EOF
   run --separate-stderr "$CNFS" lint one
   [ "$status" -eq 0 ]
   grep -qx "bin/rubocop RUBYLIB=unset" "$CALLS"
+}
+
+@test "test: a TIME column, and the totals after the table (stderr piped, stdout aligned, --json a summary)" {
+  gems_repo
+  stub bundle <<'EOF2'
+g="${PWD##*/}"
+case "$2" in
+  rspec)
+    if [[ "$g" == two ]]; then printf 'rspec ./spec/x_spec.rb:1 # X\n5 examples, 1 failure, 2 pending\n'; exit 1; fi
+    echo "3 examples, 0 failures, 1 pending" ;;
+  rubocop) echo "9 files inspected, 2 offenses detected"; exit 1 ;;
+esac
+EOF2
+  cd "$HOME/repo"
+  run --separate-stderr "$CNFS" test
+  [ "$status" -eq 1 ]
+  [ "${#lines[@]}" -eq 2 ]
+  [[ "$stderr" == *"Total: 2 gems, 8 examples, 1 failure, 3 pending; 1 failed, in "[0-9]*.[0-9]s* ]]
+  [[ "$stderr" != *offense* ]]
+  # With RuboCop: its offenses too
+  run --separate-stderr "$CNFS" test -r
+  [[ "$stderr" == *"Total: 2 gems, 8 examples, 1 failure, 3 pending, 4 offenses; 2 failed, in "* ]]
+  # lint: gems and offenses only
+  run --separate-stderr "$CNFS" lint one
+  [[ "$stderr" == *"Total: 1 gem, 2 offenses; 1 failed, in "* ]]
+  [[ "$stderr" != *example* ]]
+  # -q: no totals piped
+  run --separate-stderr "$CNFS" -q test one
+  [[ "$stderr" != *Total:* ]]
+  # On a terminal (aligned): the header has TIME, the totals follow the table on stdout
+  ANFS_TABLE=aligned run --separate-stderr "$CNFS" test
+  [[ "${lines[0]}" == "GEM "*" STATUS "*" SPECS "*" LINT "*" TIME" ]]
+  [[ "${lines[3]}" == "Total: 2 gems, 8 examples, 1 failure, 3 pending; 1 failed, in "* ]]
+  [[ "$stderr" != *Total:* ]]
+  # --json: the rows' array (time added), then the summary object
+  ANFS_TABLE= run --separate-stderr "$CNFS" test --json
+  [ "${#lines[@]}" -eq 2 ]
+  [[ "${lines[0]}" == '[{"gem":"one","status":"passed","specs":"3 examples, 0 failures, 1 pending","lint":null,"time":"'* ]]
+  [[ "${lines[1]}" =~ ^\{\"summary\":\{\"gems\":2,\"failed\":1,\"examples\":8,\"failures\":1,\"pending\":3,\"errors\":0,\"offenses\":null,\"seconds\":[0-9]+\.[0-9]\}\}$ ]]
+  if command -v ruby >/dev/null 2>&1; then
+    printf '%s\n' "${lines[@]}" | ruby -rjson -e 'STDIN.each_line { |l| JSON.parse(l) }'
+  fi
 }
 
 @test "test takes gems from the repo, else the catalog by name; one that is neither is a usage error" {
@@ -1481,8 +1523,8 @@ EOF
   cd "$HOME/repo"
   run --separate-stderr "$CNFS" test 't*' crm
   [ "$status" -eq 0 ]
-  [ "${lines[0]}" = "two"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"-" ]
-  [ "${lines[1]}" = "appwork-crm"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"-" ]
+  [[ "${lines[0]}" == "two"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"-"$'\t'[0-9]*.[0-9]s ]]
+  [[ "${lines[1]}" == "appwork-crm"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"-"$'\t'[0-9]*.[0-9]s ]]
   run "$CNFS" test nope
   [ "$status" -eq 64 ]
   [[ "$output" == *"nope names no gem here (one two) nor in the catalog"* ]]
@@ -1490,7 +1532,7 @@ EOF
   rmdir one/spec
   run --separate-stderr "$CNFS" test one
   [ "$status" -eq 0 ]
-  [ "$output" = "one"$'\t'"passed"$'\t'"no spec/"$'\t'"-" ]
+  [[ "$output" == "one"$'\t'"passed"$'\t'"no spec/"$'\t'"-"$'\t'[0-9]*.[0-9]s ]]
 }
 
 

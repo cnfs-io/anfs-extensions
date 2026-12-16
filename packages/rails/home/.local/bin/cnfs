@@ -316,17 +316,20 @@ CNFS_RUBY, through mise) and with gem-local's RUBYLIB unset, so the bundle decid
 GEM STATUS SPECS LINT, as ci. Patterns pick the repo's gems (its CI matrix, else every gem
 dir), else engines in the catalog (gem-local's links); none: the gem you are in, else all of
 them. A gem's output is in CNFS_STATE_HOME/test/<gem>.rspec.log; a failure names the failed
-examples. Exit 1 if any fail." \
+examples. TIME is the gem's. After the table, the totals: gems, examples, failures, pending,
+RuboCop offenses and the wall time (on stderr when piped; --json: a second line,
+{\"summary\":{...}}). Exit 1 if any fail." \
   --opt "-r --rubocop: Also run RuboCop (bin/rubocop, else bundle exec rubocop)" \
-  --table "GEM:gem STATUS:status SPECS:specs LINT:lint" \
+  --table "GEM:gem STATUS:status SPECS:specs LINT:lint TIME:time" \
   --example "cnfs test  # the gem you are in" \
   --example "cnfs test crm gtd -r  # and RuboCop" \
   --example "cnfs test --status=failed  # every gem, only what failed"
 cli_cmd lint "Run gems' RuboCop here, on the working tree
 
 bin/rubocop (else bundle exec rubocop) in each gem's dir, as cnfs test runs rspec: the same
-Ruby, gems and table. Output in CNFS_STATE_HOME/test/<gem>.rubocop.log. Exit 1 if any fail." \
-  --table "GEM:gem STATUS:status SPECS:specs LINT:lint" \
+Ruby, gems, table and totals. Output in CNFS_STATE_HOME/test/<gem>.rubocop.log. Exit 1 if any
+fail." \
+  --table "GEM:gem STATUS:status SPECS:specs LINT:lint TIME:time" \
   --example "cnfs lint" \
   --example "cnfs lint 'c*'"
 cli_group template "The Rails templates in ~/.config/rails"
@@ -1884,9 +1887,22 @@ _rubocop_summary() {
   esac
 }
 
-# One gem: specs (when $2) and lint (when $3); a row, and TEST_FAILED
+# Microseconds now (EPOCHREALTIME without its decimal point, whatever the locale's)
+_now_us() { echo "${EPOCHREALTIME/[.,]/}"; }
+
+# Microseconds $1 as a time: 4.2s under a minute, else 1m05s
+_duration() {
+  local us="$1" t
+  t=$(( (us + 50000) / 100000 ))
+  if (( t < 600 )); then echo "$(( t / 10 )).$(( t % 10 ))s"
+  else t=$(( (us + 500000) / 1000000 )); printf '%dm%02ds\n' $(( t / 60 )) $(( t % 60 ))
+  fi
+}
+
+# One gem: specs (when $2) and lint (when $3); a row (TIME the gem's), and its status
 _test_gem() {
-  local dir="$1" specs="$2" lint="$3" gem="${1##*/}" log rc st=passed s="" l=""
+  local dir="$1" specs="$2" lint="$3" gem="${1##*/}" log rc st=passed s="" l="" t0
+  t0="$(_now_us)"
   mkdir -p "$CNFS_STATE_HOME/test"
   if $specs; then
     log="$CNFS_STATE_HOME/test/$gem.rspec.log"
@@ -1915,12 +1931,66 @@ _test_gem() {
       warn "$gem: rubocop failed ($(anfs_display "$log"))"
     fi
   fi
-  anfs_row "$gem" "$st" "$s" "$l"
+  anfs_row "$gem" "$st" "$s" "$l" "$(_duration $(( $(_now_us) - t0 )))"
   [[ "$st" != failed ]]
 }
 
+# The first number before word $2 in $1 (0 when there is none)
+_count_of() {
+  [[ "$1" =~ ([0-9]+)\ $2 ]] && echo "${BASH_REMATCH[1]}" || echo 0
+}
+
+# The totals of the rows $3 (specs run when $1, lint when $2) over $4 microseconds: a line after
+# the table (stdout on a terminal, else stderr; -q none), or with --json a second line,
+# {"summary":{...}} (examples, failures, pending, errors null when specs did not run, offenses
+# when lint did not)
+_test_totals() {
+  local specs="$1" lint="$2" rows="$3" us="$4" row gem st s l n=0 failed=0
+  local ex=0 fa=0 pe=0 er=0 of=0 line secs form="${ANFS_TABLE:-}"
+  local -a f
+  # The table's form (anfs_table's choice): json, aligned (a terminal) or tsv
+  if [[ -z "$form" ]]; then
+    if anfs_json_on; then form=json; elif [[ -t 1 ]]; then form=aligned; else form=tsv; fi
+  fi
+  while IFS= read -r row; do
+    [[ -n "$row" ]] || continue
+    IFS="$ANFS_US" read -ra f <<< "$row" || true
+    gem="${f[0]}" st="${f[1]}" s="${f[2]:-}" l="${f[3]:-}"
+    n=$((n + 1))
+    [[ "$st" != failed ]] || failed=$((failed + 1))
+    ex=$((ex + $(_count_of "$s" examples?)))
+    fa=$((fa + $(_count_of "$s" failures?)))
+    pe=$((pe + $(_count_of "$s" pending)))
+    er=$((er + $(_count_of "$s" 'errors? outside')))
+    of=$((of + $(_count_of "$l" offenses?)))
+  done <<< "$rows"
+  secs="$(( us / 1000000 )).$(printf '%01d' $(( us % 1000000 / 100000 )))"
+  if [[ "$form" == json ]]; then
+    local e=null f2=null p=null r=null o=null
+    if $specs; then e=$ex f2=$fa p=$pe r=$er; fi
+    ! $lint || o=$of
+    printf '{"summary":{"gems":%d,"failed":%d,"examples":%s,"failures":%s,"pending":%s,"errors":%s,"offenses":%s,"seconds":%s}}\n' \
+      "$n" "$failed" "$e" "$f2" "$p" "$r" "$o" "$secs"
+    return 0
+  fi
+  line="$n gem$( (( n == 1 )) || echo s)"
+  if $specs; then
+    line+=", $ex example$( (( ex == 1 )) || echo s), $fa failure$( (( fa == 1 )) || echo s), $pe pending"
+    (( er == 0 )) || line+=", $er error$( (( er == 1 )) || echo s) outside examples"
+  fi
+  ! $lint || line+=", $of offense$( (( of == 1 )) || echo s)"
+  (( failed == 0 )) || line+="; $failed failed"
+  line="Total: $line, in $(_duration "$us")"
+  if [[ "$form" == aligned ]]; then
+    printf '%s\n' "$line"
+  elif ! anfs_quiet; then
+    printf '%s\n' "$line" >&2
+  fi
+}
+
 _test_run() {
-  local specs="$1" lint="$2" dir v row rows="" failed=0
+  local specs="$1" lint="$2" dir v row rows="" failed=0 t0
+  t0="$(_now_us)"
   _pick_gems
   # The rows name the gems: the patterns were for picking them
   CLI_PATTERNS=()
@@ -1932,6 +2002,7 @@ _test_run() {
     rows+="$row"$'\n'
   done
   printf '%s' "$rows" | anfs_table
+  _test_totals "$specs" "$lint" "$rows" $(( $(_now_us) - t0 ))
   [[ $failed -eq 0 ]] || exit 1
 }
 
