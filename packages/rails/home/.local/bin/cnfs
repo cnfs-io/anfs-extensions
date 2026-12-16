@@ -214,14 +214,6 @@ The function is ~/.config/sh/20-tools/cnfs.sh's; without it, cd only says so." \
   --arg "[app]: An app in CNFS_APPS_HOME" \
   --example "cnfs cd shop" \
   --example "cnfs cd  # between an engine and its dummy"
-cli_cmd log "Follow the app's log: development, test or production
-
-tail -F of log/<env>.log in the app you are in (made when missing). A prefix will do; the
-default is development." \
-  --arg "[env]: development, test or production (default development)" \
-  --example "cnfs log" \
-  --example "cnfs log test" \
-  --example "cnfs log p  # production"
 
 cli_section "Engines, CI and pass-through"
 cli_group engine "Rails engines: new, the catalog, the contract"
@@ -263,7 +255,9 @@ usage error. Exit 1 if any fail. Engines: cnfs help engines." \
 cli_cmd ci "Run the repo's CI in a throwaway Linux container
 
 What .github/workflows/ci.yml runs (its RUBY_VERSION and gem matrix), in pcm's ruby-ci
-container: GEM STATUS SPECS LINT. Only committed work is tested, as in CI. Patterns pick gems
+container: GEM STATUS SPECS LINT. Only committed work is tested, as in CI. A repo the workflow
+checks out beside it (appwork's partitia) is the local checkout of a catalog engine's repo of
+that name, committed work too, linked as gem-local links it. Patterns pick gems
 from the matrix (default: all of it); one that names none is a usage error. Exit 1 if any
 fail." \
   --table "GEM:gem STATUS:status SPECS:specs LINT:lint" \
@@ -290,14 +284,11 @@ Ruby, gems and table. Output in CNFS_STATE_HOME/test/<gem>.rubocop.log. Exit 1 i
   --example "cnfs lint" \
   --example "cnfs lint 'c*'"
 cli_group template "The Rails templates in ~/.config/rails"
-cli_cmd "template list" "The templates, partials left out" --alias ls \
-  --table "TEMPLATE:template PATH:path" \
-  --example "cnfs template list"
 cli_cmd "template apply" "Apply a template to the app, or an engine's dummy
 
 bin/rails app:template with ~/.config/rails/templates/<template>.rb (else <template>.rb
 beside them), in the app you are in. Other options go on to it." \
-  --passthrough --arg "template: A template's name (cnfs template list)" \
+  --passthrough --arg "template: A template's name (tab completes them)" \
   --example "cnfs template apply dev"
 _pass=(--passthrough --arg "[target]: An app, or an engine (its dummy, for rails and rake); default: where you are")
 cli_cmd rails "bin/rails in the target's app, under its Ruby and bundle
@@ -1151,21 +1142,6 @@ cmd_db_schema() {
   _db_rails "$app" partitia:dev:schema || die "partitia:dev:schema failed in $(_app_name "$app")"
 }
 
-cmd_log() {
-  local env app file
-  case "${1:-development}" in
-    d*) env=development ;;
-    t*) env=test ;;
-    p*) env=production ;;
-    *) anfs_fail "$CLI_EX_USAGE" "not an environment: $1 (development, test or production)" ;;
-  esac
-  app="$(_in_app)"
-  file="$app/log/$env.log"
-  mkdir -p "$app/log"
-  [[ -f "$file" ]] || touch "$file"
-  exec tail -F "$file"
-}
-
 cmd_engine_new() {
   local name="$1"
   shift
@@ -1452,23 +1428,10 @@ _template_path() {
   return 1
 }
 
-cmd_template_list() {
-  local f name rows=""
-  for f in "$RAILS_TEMPLATES_HOME"/templates/*.rb; do
-    [[ -f "$f" ]] || continue
-    name="$(basename "$f" .rb)"
-    # A leading _ is a partial another template applies
-    [[ "$name" != _* ]] || continue
-    rows+="$(anfs_row "$name" "$f")"$'\n'
-  done
-  printf '%s' "$rows" | anfs_table
-  [[ -n "$rows" ]] || anfs_json_on || warn "no templates in $(anfs_display "$RAILS_TEMPLATES_HOME/templates")"
-}
-
 cmd_template_apply() {
   local name="$1" file app
   shift
-  file="$(_template_path "$name")" || die "no template $name (cnfs template list)"
+  file="$(_template_path "$name")" || die "no template $name (there are: $(complete_template | paste -sd' ' -))"
   app="$(_in_app)"
   _need_rails
   cd "$app"
@@ -1485,6 +1448,31 @@ _ci_workflow() {
   matrix="$(sed -nE 's/^[[:space:]]*gem:[[:space:]]*\[(.*)\].*/\1/p' "$wf" | head -n 1)"
   read -ra CI_GEMS <<< "${matrix//,/ }"
   [[ ${#CI_GEMS[@]} -gt 0 ]] || die "no 'gem: [ ... ]' matrix in $(anfs_display "$wf")"
+  # Another repo the workflow checks out beside this one (appwork's: cnfs-io/partitia at
+  # .partitia, its gems linked gem-local's way): its name and path
+  CI_SIBLING="$(sed -nE 's/^[[:space:]]*repository:[[:space:]]*"?[^/"]+\/([^"[:space:]]+)"?.*/\1/p' "$wf" | head -n 1)"
+  CI_SIBLING_PATH="$(awk '/repository:/{f=1;next} f&&/path:/{sub(/.*path:[[:space:]]*/,""); gsub(/"/,""); print; exit}' "$wf")"
+  CI_FROZEN="$(sed -nE 's/^[[:space:]]*BUNDLE_FROZEN:[[:space:]]*"?(true|false)"?.*/\1/p' "$wf" | head -n 1)"
+}
+
+# A repo's committed work as a plain clone in the cache (a worktree's .git points outside it,
+# where the container cannot follow): prints the dir
+_ci_clone() {
+  local src="$1" name="$2" dest="$CNFS_CACHE_HOME/ci/$2"
+  rm -rf "$dest"
+  mkdir -p "$CNFS_CACHE_HOME/ci"
+  git clone -q "$src" "$dest" 2>/dev/null || die "cannot clone $(anfs_display "$src") for ci"
+  echo "$dest"
+}
+
+# The local checkout of the workflow's sibling repo: the repo of a catalog engine of its name
+# (partitia: partitia-support's link), else none
+_ci_sibling_src() {
+  local n dir
+  while read -r n dir; do
+    [[ "$n" == "$1"-* ]] && { git -C "$dir" rev-parse --show-toplevel 2>/dev/null && return 0; }
+  done < <(_catalog_links)
+  return 1
 }
 
 cmd_ci() {
@@ -1501,7 +1489,18 @@ cmd_ci() {
     warn "uncommitted changes are not tested (CI sees what is committed)"
   anfs_info "Ruby $CI_RUBY: ${gems[*]}" >&2
 
-  rows="$(RUBY_CI_SRC="$CI_ROOT" RUBY_CI_TAG="$CI_RUBY" pcm run ruby-ci -- ruby-ci "${gems[@]}")" || rc=$?
+  local src="$CI_ROOT" sib="" sib_src
+  [[ -d "$CI_ROOT/.git" ]] || src="$(_ci_clone "$CI_ROOT" "${CI_ROOT##*/}")"
+  if [[ -n "$CI_SIBLING" && -n "$CI_SIBLING_PATH" ]]; then
+    sib_src="$(_ci_sibling_src "$CI_SIBLING")" ||
+      die "the workflow checks out $CI_SIBLING, and no catalog engine's repo is it (gem-local build)"
+    sib="$(_ci_clone "$sib_src" "$CI_SIBLING")"
+    anfs_info "With $CI_SIBLING at $CI_SIBLING_PATH: $(anfs_display "$sib_src"), committed" >&2
+  fi
+
+  rows="$(RUBY_CI_SRC="$src" RUBY_CI_TAG="$CI_RUBY" RUBY_CI_SIBLING="${sib:-/tmp}" \
+    RUBY_CI_SIBLING_PATH="${sib:+$CI_SIBLING_PATH}" RUBY_CI_BUNDLE_FROZEN="${CI_FROZEN:-true}" \
+    pcm run ruby-ci -- ruby-ci "${gems[@]}")" || rc=$?
   [[ -n "$rows" ]] || die "pcm run ruby-ci failed (exit $rc) before testing anything"
   local dir st specs lint
   while IFS=$'\t' read -r dir st specs lint; do
@@ -2389,10 +2388,6 @@ complete_template() {
     [[ -f "$f" ]] && { f="${f##*/}"; echo "${f%.rb}"; }
   done
   return 0
-}
-
-complete_env() {
-  printf '%s\n' development test production
 }
 
 cli_dispatch "$@"

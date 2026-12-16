@@ -12,6 +12,16 @@ set -uo pipefail
 git config --global --add safe.directory '*'
 git clone -q /src /tmp/repo || { echo "ruby-ci: cannot clone /src" >&2; exit 1; }
 
+# The workflow's sibling checkout (appwork's .partitia), its gems linked gem-local's way
+if [[ -n "${RUBY_CI_SIBLING_PATH:-}" ]]; then
+  git clone -q /sibling "/tmp/repo/$RUBY_CI_SIBLING_PATH" || { echo "ruby-ci: cannot clone /sibling" >&2; exit 1; }
+  export RUBY_LOCAL_GEMS_HOME=/tmp/repo/.gems
+  mkdir -p "$RUBY_LOCAL_GEMS_HOME"
+  for spec in "/tmp/repo/$RUBY_CI_SIBLING_PATH"/*/*.gemspec; do
+    [[ -f "$spec" ]] && ln -sfn "$(dirname "$spec")" "$RUBY_LOCAL_GEMS_HOME/$(basename "$spec" .gemspec)"
+  done
+fi
+
 failed=0
 for dir in "$@"; do
   status=passed specs=- lint=-

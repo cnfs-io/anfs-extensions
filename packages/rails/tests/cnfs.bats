@@ -114,14 +114,13 @@ engine() {
   [[ "$output" == *"(cnfs services --help)"* ]]
 }
 
-@test "template list leaves out partials; --json gives objects" {
-  run "$CNFS" template ls
-  [ "$status" -eq 0 ]
-  [ "${lines[0]}" = "dev"$'\t'"~/.config/rails/templates/dev.rb" ]
-  [ "${lines[1]}" = "ui"$'\t'"~/.config/rails/templates/ui.rb" ]
-  [ "${#lines[@]}" -eq 2 ]
-  run env -u ANFS_TABLE "$CNFS" template list --json
-  [[ "$output" == '[{"template":"dev",'* ]]
+@test "template list is gone: completion names the templates, partials left out" {
+  run "$CNFS" template list
+  [ "$status" -eq 64 ]
+  run "$CNFS" __complete template apply ""
+  [[ "$output" == *dev* && "$output" == *ui* && "$output" != *partial* ]]
+  run "$CNFS" template apply nope
+  [[ "$output" == *"no template nope (there are: dev ui)"* ]]
 }
 
 @test "new runs rails new in CNFS_APPS_HOME with the options passed on" {
@@ -340,7 +339,7 @@ EOF
   run "$CNFS" __tables
   [ "$status" -eq 0 ]
   local t
-  for t in list "engine list" "engine check" "template list" services smoke ci; do
+  for t in list "engine list" "engine check" services smoke ci test lint ps; do
     [[ "$output" == *"$t"$'\0'* ]] || { echo "no --table: $t"; return 1; }
   done
   # A summary's first line stands alone; its details come after a blank line
@@ -455,17 +454,12 @@ EOF
   [ "$status" -eq 64 ]
 }
 
-@test "log follows the environment's log, by prefix" {
+@test "log is gone (cnfs logs shows a server's output)" {
   engine
   cd "$HOME/eng"
   run "$CNFS" log
-  [ "$(cat "$CALLS")" = "tail -F $HOME/eng/spec/dummy/log/development.log" ]
-  [ -f "$HOME/eng/spec/dummy/log/development.log" ]
-  : > "$CALLS"
-  run "$CNFS" log t
-  [ "$(cat "$CALLS")" = "tail -F $HOME/eng/spec/dummy/log/test.log" ]
-  run "$CNFS" log staging
   [ "$status" -eq 64 ]
+  [ ! -s "$CALLS" ]
 }
 
 # A git repo at $HOME/repo with a CI workflow like partitia's
@@ -1705,4 +1699,47 @@ EOF2
   [ "$(cat "$CALLS")" = "bin/rails db:migrate in $HOME/eng/spec/dummy RUBYLIB=unset" ]
   run "$CNFS" rails eng other -- x
   [ "$status" -eq 64 ]
+}
+
+@test "ci: a sibling the workflow checks out is the catalog's checkout of it, cloned; a worktree is cloned" {
+  ci_repo
+  cat >> "$HOME/repo/.github/workflows/ci.yml" <<'EOF2'
+  BUNDLE_FROZEN: "false"
+    steps:
+      - name: Checkout partitia
+        uses: actions/checkout@v6
+        with:
+          repository: cnfs-io/partitia
+          path: .partitia
+EOF2
+  git -C "$HOME/repo" -c user.email=t@t -c user.name=t commit -qam sibling
+  mkdir -p "$HOME/partitia/support" "$HOME/gems"
+  touch "$HOME/partitia/support/partitia-support.gemspec"
+  git -C "$HOME/partitia" init -q
+  git -C "$HOME/partitia" -c user.email=t@t -c user.name=t add -A
+  git -C "$HOME/partitia" -c user.email=t@t -c user.name=t commit -qm init
+  ln -s "$HOME/partitia/support" "$HOME/gems/partitia-support"
+  export RUBY_LOCAL_GEMS_HOME="$HOME/gems"
+  stub pcm <<'EOF2'
+echo "pcm $* src=$RUBY_CI_SRC sibling=$RUBY_CI_SIBLING at=$RUBY_CI_SIBLING_PATH frozen=$RUBY_CI_BUNDLE_FROZEN" >> "$CALLS"
+[[ -f "$RUBY_CI_SIBLING/support/partitia-support.gemspec" ]] || exit 9
+printf 'one\tpassed\t-\t-\n'
+EOF2
+  cd "$HOME/repo"
+  run --separate-stderr "$CNFS" ci one
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "pcm run ruby-ci -- ruby-ci one src=$HOME/repo sibling=$XDG_CACHE_HOME/cnfs/ci/partitia at=.partitia frozen=false" ]
+  [[ "$stderr" == *"With partitia at .partitia: ~/partitia, committed"* ]]
+  # A worktree: its committed work, cloned where the container can read it
+  git -C "$HOME/repo" worktree add -q "$HOME/wt" -b wt
+  cd "$HOME/wt"
+  : > "$CALLS"
+  run --separate-stderr "$CNFS" ci one
+  [ "$status" -eq 0 ]
+  grep -q "src=$XDG_CACHE_HOME/cnfs/ci/wt " "$CALLS"
+  [ -d "$XDG_CACHE_HOME/cnfs/ci/wt/.git" ]
+  # No catalog checkout of it: said
+  RUBY_LOCAL_GEMS_HOME="$HOME/none" run "$CNFS" ci one
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"the workflow checks out partitia, and no catalog engine's repo is it"* ]]
 }

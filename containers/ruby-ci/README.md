@@ -19,7 +19,13 @@ RUBY_CI_SRC=~/spaces/cnfs/partitia/partitia RUBY_CI_TAG=4.0.7 \
   pcm run ruby-ci -- ruby-ci support iam
 ```
 
-- The repo is mounted read-only and **cloned**, so only committed work is tested, as in CI.
+- The repo is mounted read-only and **cloned**, so only committed work is tested, as in CI. A
+  worktree is cloned by `cnfs ci` first (its `.git` points outside it).
+- A repo the workflow checks out beside it (appwork's `cnfs-io/partitia` at `.partitia`):
+  `RUBY_CI_SIBLING` (a host checkout, mounted at `/sibling` and cloned) and
+  `RUBY_CI_SIBLING_PATH`; its gems are linked into `.gems` as gem-local links them, with
+  `RUBY_LOCAL_GEMS_HOME` pointing there. `RUBY_CI_BUNDLE_FROZEN` is the workflow's
+  `BUNDLE_FROZEN`. `cnfs ci` sets all three from the workflow.
 - `CI=true`, as on GitHub Actions: a dummy app's `config.eager_load = ENV["CI"].present?`
   eager-loads every `app/` file during `rspec`, so a file no spec touches still has to load
   (what `rails zeitwerk:check` checks).
