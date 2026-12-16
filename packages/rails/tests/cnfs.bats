@@ -57,7 +57,7 @@ engine() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"An app, from new to signed in:"* ]]
   [[ "$output" == *"1. new "* && "$output" == *"2. services "* && "$output" == *"5. smoke "* ]]
-  [[ "$output" == *"Engines, CI, pass-through, the gem server, settings:"* ]]
+  [[ "$output" == *"Apps, engines, CI, releases, the gem server, settings:"* ]]
   [[ "$output" == *$'\n  engine '* && "$output" == *$'\n  template '* ]]
   [[ "$output" == *"services"* && "$output" == *"smoke"* ]]
   run "$CNFS" engine -h
@@ -2367,4 +2367,173 @@ EOF
   run --separate-stderr "$CNFS" gems key -f
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"printed no key"* && "$stderr" != *oops* ]]
+}
+
+# A repo of two gems in lockstep (a root VERSION and CHANGELOG.md, each gem's version.rb and a
+# lockfile pinning its sibling), committed; test, lint and audit as gems_repo and audit_repo stub
+# them; gem builds <name>-<VERSION>.gem and records its pushes (ALREADY: one the server has,
+# PUSH_FAILS: a failed push); gemstash as gems_stubs, a push key stored
+release_repo() {
+  audit_repo
+  mv "$BATS_TEST_TMPDIR/bin/bundle" "$BATS_TEST_TMPDIR/bundle.tests"
+  gems_stubs
+  mv "$BATS_TEST_TMPDIR/bundle.tests" "$BATS_TEST_TMPDIR/bin/bundle"
+  stub bundle-audit <<'EOF2'
+echo "bundle-audit $* in ${PWD##*/}" >> "$CALLS"
+o=""; while [[ $# -gt 0 ]]; do [[ "$1" != -o ]] || o="$2"; shift; done
+[[ -z "$o" ]] || printf '{"results":[]}' > "$o"
+EOF2
+  local g
+  echo 0.1.0 > "$HOME/repo/VERSION"
+  printf '# Changelog\n\n## Unreleased\n\n- Things.\n' > "$HOME/repo/CHANGELOG.md"
+  for g in one two; do
+    rm -f "$HOME/repo/$g/x-$g.gemspec"
+    printf 'Gem::Specification.new { |s| s.name = "x-%s" }\n' "$g" > "$HOME/repo/$g/x-$g.gemspec"
+    printf 'module X\n  VERSION = "0.1.0"\nend\n' > "$HOME/repo/$g/lib/$g/version.rb"
+    printf 'PATH\n  remote: .\n  specs:\n    x-%s (0.1.0)\n      x-one (= 0.1.0)\n\nGEM\n  specs:\n    rack (3.2.6)\n' "$g" > "$HOME/repo/$g/Gemfile.lock"
+  done
+  git -C "$HOME/repo" add -A
+  git -C "$HOME/repo" -c user.email=t@t -c user.name=t commit -qm gems
+  git -C "$HOME/repo" config user.email t@t
+  git -C "$HOME/repo" config user.name t
+  stub gem <<'EOF2'
+case "$1" in
+  build)
+    v="$(cat ../VERSION)"; n="${2%.gemspec}"
+    echo "gem build $2 at $v host=${CNFS_GEMS_PUSH_HOST:-} RUBYLIB=${RUBYLIB-unset} in ${PWD%/*}" >> "$CALLS"
+    touch "$n-$v.gem" ;;
+  push)
+    echo "gem $* key=${GEM_HOST_API_KEY:-none}" >> "$CALLS"
+    [[ -z "${PUSH_FAILS:-}" ]] || { echo "Internal server error"; exit 1; }
+    [[ "${2##*/}" != "${ALREADY:-none}" ]] || { echo "Gem has already been pushed"; exit 1; }
+    echo "Successfully registered gem" ;;
+esac
+EOF2
+  mkdir -p "$HOME/.gem"
+  printf -- '---\n:gemstash: k3y\n' > "$HOME/.gem/credentials"
+  touch "$HOME/.healthy"
+  cd "$HOME/repo"
+}
+
+@test "release --patch: test, lint and the audit, then VERSION, version.rb, lockfiles and CHANGELOG, a commit, built from it, pushed, tagged last" {
+  release_repo
+  run --separate-stderr "$CNFS" release --patch -m "Chorus-Item: x-1"
+  [ "$status" -eq 0 ]
+  # The checks, in the gems' dirs: rspec, rubocop, brakeman and bundler-audit
+  grep -qx "bundle exec rspec in one RUBYLIB=unset" "$CALLS"
+  grep -qx "bundle exec rubocop in two RUBYLIB=unset" "$CALLS"
+  grep -q "^brakeman .* $HOME/repo/one/test/dummy" "$CALLS"
+  [ "$(cat VERSION)" = 0.1.1 ]
+  grep -qx '  VERSION = "0.1.1"' one/lib/one/version.rb
+  grep -qx '    x-two (0.1.1)' two/Gemfile.lock
+  grep -qx '      x-one (= 0.1.1)' two/Gemfile.lock
+  grep -qx '    rack (3.2.6)' two/Gemfile.lock
+  grep -qx "## 0.1.1 ($(date +%Y-%m-%d))" CHANGELOG.md
+  grep -qx "## Unreleased" CHANGELOG.md
+  [ "$(git log -1 --format=%s)" = "release: v0.1.1" ]
+  git log -1 --format=%B | grep -qx "Chorus-Item: x-1"
+  [ -z "$(git status --porcelain)" ]
+  [ "$(git rev-parse v0.1.1^{commit})" = "$(git rev-parse HEAD)" ]
+  [ "$(git cat-file -t v0.1.1)" = tag ]
+  # Built from the commit (a worktree, gone after), for the gem server; pushed with the key's name
+  grep -q "^gem build x-one.gemspec at 0.1.1 host=http://localhost:9292/private RUBYLIB=unset in .*/cnfs-release\." "$CALLS"
+  grep -qx "gem push $XDG_STATE_HOME/cnfs/release/repo-0.1.1/x-one-0.1.1.gem --host http://localhost:9292/private --key gemstash key=none" "$CALLS"
+  grep -q "gem push .*/x-two-0.1.1.gem" "$CALLS"
+  [ "$(git worktree list | wc -l)" -eq 1 ]
+  [[ "$stderr" == *"repo v0.1.1: 2 pushed, 0 already there, to http://localhost:9292/private; tagged v0.1.1"* ]]
+  [[ "$output$stderr" != *k3y* ]]
+  [[ "$stderr" == *"Total: 2 gems, 6 examples, 0 failures"* && "$stderr" != *"declares no --table"* ]]
+  # Tagged: a second time is refused
+  run --separate-stderr "$CNFS" release 0.1.1
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"v0.1.1 is already tagged"* ]]
+}
+
+@test "release --dry-run checks and builds HEAD, writes nothing; the audit is off, warn or block" {
+  release_repo
+  run --separate-stderr "$CNFS" release --minor --dry-run
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"would release 0.1.0 -> 0.2.0"* ]]
+  grep -q "^gem build x-two.gemspec at 0.1.0 " "$CALLS"
+  ! grep -q "gem push" "$CALLS"
+  [ "$(cat VERSION)" = 0.1.0 ]
+  [ -z "$(git status --porcelain)" ]
+  [ -z "$(git tag)" ]
+  # off: no audit; block: a finding stops it before anything is written; warn goes on
+  : > "$CALLS"
+  CNFS_RELEASE_AUDIT=off run --separate-stderr "$CNFS" release --minor -n
+  [ "$status" -eq 0 ]
+  ! grep -q "^brakeman" "$CALLS"
+  FINDINGS=1 run --separate-stderr "$CNFS" release --minor --audit=block
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"cnfs audit found something: no release (--audit=block)"* ]]
+  [ "$(cat VERSION)" = 0.1.0 ]
+  FINDINGS=1 run --separate-stderr "$CNFS" release --minor -n
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"the release goes on (warn"* ]]
+  # A failed test stops it
+  FAIL_GEM=two run --separate-stderr "$CNFS" release --minor
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"cnfs test failed: no release"* ]]
+  [ -z "$(git status --porcelain)" ]
+}
+
+@test "release refuses: no version, two, a bad one, one before VERSION, a bad --audit, uncommitted VERSION, no VERSION, version.rb off it" {
+  release_repo
+  run --separate-stderr "$CNFS" release
+  [ "$status" -eq 64 ]
+  [[ "$stderr" == *"which version: X.Y.Z, --patch, --minor or --major (VERSION is 0.1.0)"* ]]
+  run --separate-stderr "$CNFS" release --patch --major
+  [ "$status" -eq 64 ]
+  run --separate-stderr "$CNFS" release 1.0
+  [ "$status" -eq 64 ]
+  run --separate-stderr "$CNFS" release 0.0.9
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"0.0.9 is before VERSION (0.1.0)"* ]]
+  run --separate-stderr "$CNFS" release --patch --audit=maybe
+  [ "$status" -eq 64 ]
+  echo "- More." >> CHANGELOG.md
+  run --separate-stderr "$CNFS" release --patch
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"uncommitted changes in what release commits: CHANGELOG.md"* ]]
+  git checkout -q CHANGELOG.md
+  printf 'module X\n  VERSION = "0.0.1"\nend\n' > one/lib/one/version.rb
+  run --separate-stderr "$CNFS" release --patch
+  [[ "$stderr" == *"one/lib/one/version.rb is not at VERSION (0.1.0)"* ]]
+  git checkout -q one
+  git rm -q VERSION
+  run --separate-stderr "$CNFS" release --patch
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"has no VERSION"* ]]
+  ! grep -q "bundle exec" "$CALLS"
+}
+
+@test "release 0.1.0: the current, untagged; a gem already there is skipped; a failed push leaves no tag and runs again; --to, no key" {
+  release_repo
+  PUSH_FAILS=1 run --separate-stderr "$CNFS" release 0.1.0
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"gem push x-one-0.1.0.gem to http://localhost:9292/private failed"* ]]
+  [ -z "$(git tag)" ]
+  # The CHANGELOG is committed (VERSION as it is), and the release runs again from there
+  [ "$(git log -1 --format=%s)" = "release: v0.1.0" ]
+  [ "$(git diff HEAD~1 --name-only)" = CHANGELOG.md ]
+  : > "$CALLS"
+  ALREADY=x-one-0.1.0.gem run --separate-stderr "$CNFS" release 0.1.0
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"1 pushed, 1 already there"* ]]
+  [ "$(grep -c '^## 0.1.0' CHANGELOG.md)" -eq 1 ]
+  [ "$(git rev-parse v0.1.0^{commit})" = "$(git rev-parse HEAD)" ]
+  # --to: that host, in allowed_push_host too; the local server is not started, no key passed
+  rm -f "$HOME/.healthy" "$HOME/.gem/credentials"
+  : > "$CALLS"
+  run --separate-stderr "$CNFS" release --patch --to https://gems.example.com/private/
+  [ "$status" -eq 0 ]
+  grep -q "^gem build x-one.gemspec at 0.1.1 host=https://gems.example.com/private " "$CALLS"
+  grep -q "^gem push .*/x-one-0.1.1.gem --host https://gems.example.com/private key=none$" "$CALLS"
+  ! grep -q "^pcm up" "$CALLS"
+  # The local server with no key stored: cnfs gems key first, before anything is written
+  run --separate-stderr "$CNFS" release --patch
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"no push key in local: cnfs gems key first"* ]]
+  [ "$(cat VERSION)" = 0.1.1 ]
 }

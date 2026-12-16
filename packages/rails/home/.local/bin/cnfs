@@ -152,7 +152,7 @@ any fail." \
   --example "cnfs smoke --login" \
   --example "cnfs smoke --login --host acme.localhost  # a tenant of a multi-tenant app" \
 
-cli_section "Apps, their servers and databases"
+cli_section "Apps, engines, CI, releases, the gem server, settings"
 cli_cmd down "Stop what cnfs up started: its whole process group
 
 By the pid cnfs up recorded: TERM to its process group (rails server, or bin/dev's foreman
@@ -199,7 +199,7 @@ app's seed set, as cnfs seed does." \
   --example "cnfs db reset crm --scratch" \
   --example "cnfs db reset shop --seed" \
   --example "cnfs down crm && cnfs db reset crm"
-cli_cmd seed "Load the app's seed set: its engines' and its own records, its people
+cli_cmd seed "Load the app's seed set: its engines', its own, its people
 
 A seed set (partitia-support's Partitia::Support::Seeds) is a directory: seed.yml, people.yml
 and each engine's files as its seed schema says. It is seeds: from the app's <name>.yml (beside
@@ -267,7 +267,6 @@ it as path does." \
   --example "cnfs path shop" \
   --example "cnfs cd  # in an engine: to its dummy; in the dummy: to the engine"
 
-cli_section "Engines, CI, pass-through, the gem server, settings"
 cli_group engine "Rails engines: new, the catalog, the contract"
 cli_cmd "engine new" "Create an engine of the family, in the repo you are in
 
@@ -372,6 +371,28 @@ as CNFS_RELEASE_AUDIT says (off, warn, block). Exit 1 on a finding." \
   --example "cnfs audit  # the gem you are in, else the repo's" \
   --example "cnfs audit crm 'c*' --offline" \
   --example "cnfs audit --summary --json"
+cli_cmd release "Release a repo's gems in lockstep: check, version, tag, push
+
+In a repo of gems with a root VERSION (one version for all of them): cnfs test and cnfs
+lint on its gems, always; cnfs audit as --audit or CNFS_RELEASE_AUDIT says (off; warn:
+report and go on; block: stop on a finding). Then the version, [version] or --patch,
+--minor, --major (the current one while it has no tag), into VERSION, each gem's
+version.rb and lockfiles; CHANGELOG.md's Unreleased under it; a commit of those files;
+each gem built from that commit (a git worktree: uncommitted work never ships) and pushed
+to CNFS_GEMS_URL/private (started when down; cnfs gems key's key) or --to; the tag vX.Y.Z
+last, local only (nothing is git pushed). A gem the server has is skipped, so a release
+that failed pushing runs again. --dry-run: the checks and a build, nothing written." \
+  --opt "--patch: The next patch version (0.1.0 to 0.1.1)" \
+  --opt "--minor: The next minor version (0.1.3 to 0.2.0)" \
+  --opt "--major: The next major version (0.4.1 to 1.0.0)" \
+  --opt "--audit MODE: off, warn or block (default: CNFS_RELEASE_AUDIT)" \
+  --opt "--to URL: Push there instead of CNFS_GEMS_URL/private (gem push --host)" \
+  --opt "-m --message TEXT: More for the release commit's message (a trailer, say)" \
+  --opt "-n --dry-run: Check and build; write, commit, tag and push nothing" \
+  --arg "[version]: X.Y.Z (default: by --patch, --minor or --major)" \
+  --example "cnfs release --patch --dry-run" \
+  --example "cnfs release 0.1.0  # the first: VERSION as it is, untagged" \
+  --example "cnfs release --minor --audit=block --to https://gems.example.com/private"
 cli_group template "The Rails templates in ~/.config/rails"
 cli_cmd "template apply" "Apply a template to the app, or an engine's dummy
 
@@ -433,7 +454,8 @@ stored is kept unless -f." \
   --example "cnfs gems key" \
   --example "CNFS_SECRETS_STORE=fnox cnfs gems key -f"
 
-# (No section of their own for config, completion and help: -h stays within 40 lines)
+# (One section after the steps, and none of their own for config, completion and help: -h
+# stays within 40 lines)
 ! declare -F anfs_config_declare >/dev/null || anfs_config_declare
 cli_standard
 
@@ -638,7 +660,8 @@ from.
                       http://localhost:9292): cnfs gems, its mirror, release
   CNFS_GEMS_TIMEOUT   Seconds cnfs gems up waits for its /health (120)
   CNFS_RELEASE_AUDIT  What cnfs release does with cnfs audit: off, warn
-                      (default: report, never block) or block
+                      (default: report, never block) or block; its
+                      --audit wins
 
 cnfs up runs under fnox exec when the app has a fnox.toml. Through the
 shell function (~/.config/sh/20-tools/cnfs.sh), cnfs cd changes dir, and
@@ -2413,6 +2436,243 @@ cmd_audit() {
   $only || printf '%s' "$rows" | anfs_table
   _audit_totals "$rows" $(( $(_now_us) - t0 )) "$only"
   [[ $failed -eq 0 ]] || exit 1
+}
+
+# --- release: a repo's gems in lockstep (one VERSION), to the gem server -----------------------
+
+# X.Y.Z: true when $1 is one
+_release_semver() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
+
+# The version after $1 by part $2 (patch, minor, major)
+_release_bump() {
+  local -a v
+  IFS=. read -ra v <<< "$1"
+  case "$2" in
+    major) echo "$((v[0] + 1)).0.0" ;;
+    minor) echo "${v[0]}.$((v[1] + 1)).0" ;;
+    patch) echo "${v[0]}.${v[1]}.$((v[2] + 1))" ;;
+  esac
+}
+
+# True when version $1 is before $2
+_release_before() {
+  local -a a b
+  local i
+  IFS=. read -ra a <<< "$1"
+  IFS=. read -ra b <<< "$2"
+  for i in 0 1 2; do
+    (( a[i] == b[i] )) || { (( a[i] < b[i] )); return; }
+  done
+  return 1
+}
+
+# Each gem's version.rb under its lib/ (the VERSION constant a gem keeps beside the root's)
+_release_version_files() {
+  local dir
+  for dir in "${RELEASE_GEMS[@]}"; do
+    [[ ! -d "$dir/lib" ]] || find "$dir/lib" -maxdepth 3 -name version.rb -print
+  done | sort
+}
+
+# The gem server's key for gem push to CNFS_GEMS_URL, into GEM_HOST_API_KEY (fnox) or
+# --key gemstash (~/.gem/credentials): RELEASE_KEY_ARGS; never on a command line or the screen
+_release_key() {
+  RELEASE_KEY_ARGS=()
+  [[ -n "$(_gems_key_where)" ]] || die "no push key in $CNFS_SECRETS_STORE: cnfs gems key first"
+  case "$CNFS_SECRETS_STORE" in
+    local) RELEASE_KEY_ARGS=(--key "$GEMS_KEY_NAME") ;;
+    fnox)
+      GEM_HOST_API_KEY="$(cd "$HOME" && fnox get "$GEMS_FNOX_VAR" 2>/dev/null)" ||
+        anfs_fail 1 "fnox get $GEMS_FNOX_VAR failed"
+      export GEM_HOST_API_KEY ;;
+  esac
+}
+
+# Remove the build's worktree, when there is one (on any exit)
+_release_cleanup() {
+  [[ -z "${RELEASE_WT:-}" ]] && return 0
+  git -C "$RELEASE_ROOT" worktree remove --force "$RELEASE_WT/src" >/dev/null 2>&1 || true
+  rm -rf "$RELEASE_WT"
+  RELEASE_WT=""
+}
+
+# Build every gem at commit $1 (a worktree of it, so only committed work ships) into $2, its
+# allowed_push_host $3 (CNFS_GEMS_PUSH_HOST, as the gemspecs read it)
+_release_build() {
+  local ref="$1" out="$2" host="$3" dir spec log
+  RELEASE_WT="$(mktemp -d "${TMPDIR:-/tmp}/cnfs-release.XXXXXX")"
+  anfs_on_exit _release_cleanup
+  git -C "$RELEASE_ROOT" worktree add -q --detach "$RELEASE_WT/src" "$ref" >&2 ||
+    anfs_fail 1 "git worktree add of $ref failed"
+  mkdir -p "$out"
+  for dir in "${RELEASE_GEMS[@]}"; do
+    for spec in "$RELEASE_WT/src/${dir##*/}"/*.gemspec; do
+      log="$CNFS_STATE_HOME/release/${spec##*/}.build.log"
+      (cd "${spec%/*}" && env -u RUBYLIB -u RUBYOPT -u BUNDLE_GEMFILE CNFS_GEMS_PUSH_HOST="$host" \
+        gem build "${spec##*/}" > "$log" 2>&1 < /dev/null && mv ./*.gem "$out/") ||
+        { tail -n 5 "$log" >&2; anfs_fail 1 "gem build ${spec##*/} failed ($(anfs_display "$log"))"; }
+    done
+  done
+  _release_cleanup
+  anfs_on_exit ''
+}
+
+# Push each built gem in $1 to $2; one the server has is skipped (a release run again)
+_release_push() {
+  local out="$1" host="$2" g o
+  RELEASE_PUSHED=0 RELEASE_SKIPPED=0
+  for g in "$out"/*.gem; do
+    if o="$(env -u RUBYLIB -u RUBYOPT -u BUNDLE_GEMFILE gem push "$g" --host "$host" \
+      ${RELEASE_KEY_ARGS[@]+"${RELEASE_KEY_ARGS[@]}"} 2>&1 < /dev/null)"; then
+      RELEASE_PUSHED=$((RELEASE_PUSHED + 1))
+      anfs_item "${g##*/}" pushed >&2
+    elif [[ "$o" == *[Aa]lready* ]]; then
+      RELEASE_SKIPPED=$((RELEASE_SKIPPED + 1))
+      anfs_item "${g##*/}" skip >&2
+    else
+      printf '%s\n' "$o" | tail -n 5 >&2
+      anfs_fail 1 "gem push ${g##*/} to $host failed"
+    fi
+  done
+}
+
+# VERSION, each gem's version.rb, the gems' lockfiles (their siblings' PATH versions and = pins)
+# from $1 to $2; CHANGELOG.md's Unreleased under $2 (once). The paths it changed, one a line
+RELEASE_WRITE='
+root, old, new, date, files = ARGV[0], ARGV[1], ARGV[2], ARGV[3], ARGV[4..]
+names = files.select { |f| f.end_with?(".gemspec") }.map { |f| File.basename(f, ".gemspec") }
+changed = []
+edit = lambda do |f, &blk|
+  s = File.read(f)
+  t = blk.(s.dup)
+  next if t == s
+  File.write(f, t)
+  changed << f
+end
+if old != new
+  edit.(File.join(root, "VERSION")) { |s| "#{new}\n" }
+  files.select { |f| f.end_with?("version.rb") }.each do |f|
+    edit.(f) { |s| s.sub(/(VERSION\s*=\s*)(["\x27])#{Regexp.escape(old)}\2/) { "#{$1}#{$2}#{new}#{$2}" } }
+  end
+  files.select { |f| f.end_with?("Gemfile.lock") }.each do |f|
+    edit.(f) do |s|
+      names.each { |n| s = s.gsub(/^(\s+#{Regexp.escape(n)} \((?:= )?)#{Regexp.escape(old)}\)/) { "#{$1}#{new})" } }
+      s
+    end
+  end
+end
+log = File.join(root, "CHANGELOG.md")
+edit.(log) do |s|
+  if s.match?(/^## \[?#{Regexp.escape(new)}\]?\b/) then s
+  elsif s.match?(/^## Unreleased\s*$/i) then s.sub(/^## Unreleased\s*$/i, "## Unreleased\n\n## #{new} (#{date})")
+  elsif (i = s.index(/^## /)) then s.insert(i, "## #{new} (#{date})\n\n")
+  else s.rstrip + "\n\n## #{new} (#{date})\n"
+  end
+end
+puts changed
+'
+
+cmd_release() {
+  local root cur new part="" p mode="${CLI_OPT[audit]:-$CNFS_RELEASE_AUDIT}" dry="${CLI_OPT[dry-run]:-false}"
+  local host default=true out f d repo msg sha
+  for p in patch minor major; do
+    ! ${CLI_OPT[$p]:-false} || { [[ -z "$part" ]] || anfs_fail "$CLI_EX_USAGE" "one of --patch, --minor, --major"; part="$p"; }
+  done
+  case "$mode" in
+    off | warn | block) ;;
+    *) anfs_fail "$CLI_EX_USAGE" "--audit (CNFS_RELEASE_AUDIT) is off, warn or block, not '$mode'" ;;
+  esac
+  root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not in a git repo: release runs in a repo of gems"
+  [[ -f "$root/VERSION" ]] || die "$(anfs_display "$root") has no VERSION: one version for its gems, at its root"
+  [[ -f "$root/CHANGELOG.md" ]] || die "$(anfs_display "$root") has no CHANGELOG.md"
+  RELEASE_ROOT="$root" repo="${root##*/}"
+  RELEASE_GEMS=()
+  for d in "$root"/*/; do
+    d="${d%/}"
+    ! compgen -G "$d/*.gemspec" >/dev/null || RELEASE_GEMS+=("$d")
+  done
+  [[ ${#RELEASE_GEMS[@]} -gt 0 ]] || die "no gems in $(anfs_display "$root") (a dir of it with a gemspec)"
+  cur="$(tr -d '[:space:]' < "$root/VERSION")"
+  _release_semver "$cur" || die "VERSION is '$cur', not X.Y.Z"
+  # The version.rb constants follow VERSION: one that does not is fixed by hand first
+  while IFS= read -r f; do
+    grep -qE "VERSION[[:space:]]*=[[:space:]]*[\"']$cur[\"']" "$f" ||
+      die "$(anfs_display "$f") is not at VERSION ($cur): make them agree first"
+  done < <(_release_version_files)
+  if [[ -n "${1:-}" ]]; then
+    [[ -z "$part" ]] || anfs_fail "$CLI_EX_USAGE" "a version or --$part, not both"
+    new="$1"
+    _release_semver "$new" || anfs_fail "$CLI_EX_USAGE" "the version is X.Y.Z, not '$new'"
+  elif [[ -n "$part" ]]; then
+    new="$(_release_bump "$cur" "$part")"
+  else
+    anfs_fail "$CLI_EX_USAGE" "which version: X.Y.Z, --patch, --minor or --major (VERSION is $cur)"
+  fi
+  ! git -C "$root" rev-parse -q --verify "refs/tags/v$new" >/dev/null || die "v$new is already tagged"
+  ! _release_before "$new" "$cur" || die "$new is before VERSION ($cur)"
+  if [[ -n "${CLI_OPT[to]:-}" ]]; then host="${CLI_OPT[to]%/}" default=false
+  else host="$(_gems_url)/private"
+  fi
+  # What it commits must be as committed: VERSION, CHANGELOG.md, version.rb (and the lockfiles
+  # when the version moves)
+  local -a own=("$root/VERSION" "$root/CHANGELOG.md")
+  while IFS= read -r f; do own+=("$f"); done < <(_release_version_files)
+  if [[ "$new" != "$cur" ]]; then
+    for d in "${RELEASE_GEMS[@]}"; do [[ ! -f "$d/Gemfile.lock" ]] || own+=("$d/Gemfile.lock"); done
+  fi
+  $dry || git -C "$root" diff --quiet HEAD -- "${own[@]}" ||
+    die "uncommitted changes in what release commits: $(git -C "$root" diff --name-only HEAD -- "${own[@]}" | tr '\n' ' ')"
+  local -a names=("${RELEASE_GEMS[@]##*/}")
+  anfs_info "$repo $cur -> $new: ${names[*]}; to $host$($dry && echo ' (dry run)')" >&2
+
+  # The checks: test and lint always, the audit as the mode says
+  # (each as its own command: its table is its declaration's)
+  ( cd "$root" && CLI_COMMAND=test && _test_run true false ) >&2 || anfs_fail 1 "cnfs test failed: no release"
+  ( cd "$root" && CLI_COMMAND=lint && _test_run false true ) >&2 || anfs_fail 1 "cnfs lint failed: no release"
+  case "$mode" in
+    off) anfs_info "audit: off (--audit, CNFS_RELEASE_AUDIT)" >&2 ;;
+    warn) ( cd "$root" && CLI_COMMAND=audit CNFS_RELEASE_AUDIT=warn && cmd_audit ) >&2 ||
+            warn "cnfs audit found something; the release goes on (warn; --audit=block stops it)" ;;
+    block) ( cd "$root" && CLI_COMMAND=audit CNFS_RELEASE_AUDIT=block && cmd_audit ) >&2 ||
+             anfs_fail 1 "cnfs audit found something: no release (--audit=block)" ;;
+  esac
+
+  out="$CNFS_STATE_HOME/release/$repo-$new"
+  mkdir -p "$CNFS_STATE_HOME/release"
+  rm -rf "$out"
+  if $dry; then
+    # HEAD as it is (its version, $cur): the gemspecs build; nothing is written
+    _release_build HEAD "$out" "$host"
+    anfs_info "dry run: would release $cur -> $new: VERSION, version.rb, lockfiles, CHANGELOG.md, a commit, $(_plural "${#RELEASE_GEMS[@]}" gem) to $host, the tag v$new" >&2
+    anfs_info "built at $cur from HEAD: $(anfs_display "$out")" >&2
+    anfs_result version "$new" tag "v$new" to "$host" dry_run? true built "$(find "$out" -name '*.gem' | wc -l | tr -d ' ')"
+    return 0
+  fi
+
+  # The push key and the server before anything is written
+  if $default; then _gems_ensure; _release_key; fi
+
+  local -a files=() changed=()
+  for d in "${RELEASE_GEMS[@]}"; do
+    files+=("$d"/*.gemspec)
+    [[ ! -f "$d/Gemfile.lock" ]] || files+=("$d/Gemfile.lock")
+  done
+  while IFS= read -r f; do files+=("$f"); done < <(_release_version_files)
+  while IFS= read -r f; do [[ -n "$f" ]] && changed+=("$f"); done < <(
+    ruby -e "$RELEASE_WRITE" "$root" "$cur" "$new" "$(date +%Y-%m-%d)" "${files[@]}")
+  if ! grep -qE "^## \[?$new\]?" "$root/CHANGELOG.md"; then die "CHANGELOG.md has no $new section"; fi
+  if [[ ${#changed[@]} -gt 0 ]]; then
+    msg="release: v$new"$'\n\n'"$(_plural "${#RELEASE_GEMS[@]}" gem) in lockstep: ${names[*]}"
+    [[ -z "${CLI_OPT[message]:-}" ]] || msg+=$'\n\n'"${CLI_OPT[message]}"
+    git -C "$root" commit -q --only -m "$msg" -- "${changed[@]}" >&2 || anfs_fail 1 "git commit failed"
+  fi
+  sha="$(git -C "$root" rev-parse --short HEAD)"
+  _release_build "$sha" "$out" "$host"
+  _release_push "$out" "$host"
+  git -C "$root" tag -a "v$new" -m "$repo v$new" "$sha" || anfs_fail 1 "git tag v$new failed"
+  unset GEM_HOST_API_KEY
+  anfs_info "$repo v$new: $RELEASE_PUSHED pushed, $RELEASE_SKIPPED already there, to $host; tagged v$new at $sha (local: git push --tags is yours)" >&2
+  anfs_result version "$new" tag "v$new" commit "$sha" to "$host" pushed "$RELEASE_PUSHED" skipped "$RELEASE_SKIPPED"
 }
 
 # --- gems: the development machine's gem server, pcm's cnfs/gemstash ----------------------------
