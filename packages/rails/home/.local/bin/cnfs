@@ -61,7 +61,7 @@ CLI_TOOL=cnfs
 # shellcheck disable=SC2034 # read by cli.sh
 CLI_DESCRIPTION="Rails apps and engines on Partitia: make, serve, sign in, check, CI"
 # shellcheck disable=SC2034 # read by cli.sh
-CLI_COMMON="new services up bootstrap smoke list"
+CLI_COMMON="new up bootstrap smoke services list"
 # The version is the package's (cli.sh reads package.yml, the file the push hook bumps)
 cli_package_version
 # The STATUS words of cnfs's lists, coloured on a terminal (table.sh): done is green, broken red,
@@ -91,18 +91,6 @@ you are left in the new app. Recipes: cnfs help recipes." \
   --example "cnfs new demo --css=tailwind  # no recipe; --css goes on to rails new" \
   --example "cnfs new multi shop -f  # make shop again, replacing it" \
   --example "cnfs new engine billing --layer appwork  # in appwork's repo: the family's engine"
-cli_cmd services "Provision the pcm services the app's engines declare
-
-Boots the app in development, reads each bundled engine's partitia.services (gemspec
-metadata) and binds each service to the app through pcm bind: authentik (an OIDC client, its
-callback on CNFS_HOST), glitchtip (a project and its DSN), telemetry (Grafana's dashboards
-dir). One row each: SERVICE STATUS DETAIL. Secrets go to CNFS_SECRETS_STORE, never to the
-screen. The app is [app] in CNFS_APPS_HOME, else the one you are in. Exit 1 if any failed or
-disagrees with the app's config. More: cnfs help services." \
-  --opt "--down: Deprovision them instead (pcm unbind; starts nothing)" "${_app[@]}" \
-  --table "SERVICE:service STATUS:status DETAIL:detail" \
-  --example "cnfs services shop" \
-  --example "cnfs services --down  # unbind the app you are in"
 _target=(--arg "[target]: An app in CNFS_APPS_HOME, or an engine (its dummy); default: the one you are in")
 cli_cmd up "Serve an app, or an engine's dummy, on a free port
 
@@ -113,11 +101,14 @@ server (after tailwindcss:build when the app bundles tailwindcss-rails). Its pid
 never tmp/pids/server.pid. -d runs it in the background, in its own process group, and waits
 until it answers HTTP (CNFS_UP_TIMEOUT). cnfs ps lists it, cnfs logs shows its output, cnfs
 down stops it; bootstrap and smoke use the port it took. It prints the address the browser
-uses, http://CNFS_HOST:<port>." \
+uses, http://CNFS_HOST:<port>. First, the services its <name>.yml lists (services:, which cnfs
+new writes): pcm up each, then bound for the app on that port as cnfs services does (a line
+each, on stderr); one that fails stops up. --no-services skips them." \
   --alias server --alias s \
   --opt "-d --detach: In the background; wait until it answers, print its URL" \
   --opt "-p --port PORT: This port (default: the first free one from CNFS_PORT)" \
   --opt "--scratch: On a copy of its development database, migrated (cnfs db --help)" \
+  --opt "--no-services: Leave its pcm services alone" \
   "${_target[@]}" \
   --example "cnfs up  # the app you are in, or the engine's dummy" \
   --example "cnfs up -d crm --scratch  # crm's dummy, in the background, on a copy" \
@@ -137,8 +128,8 @@ The app is [app] in CNFS_APPS_HOME, else the one you are in. Tenants: cnfs help 
   --example "cnfs bootstrap --url http://192.168.1.5:3001"
 cli_cmd smoke "Check the served app: /up, sign-in, errors, traces
 
-The D6 acceptance, cheap, against the app as served (after cnfs services, while cnfs up
-runs): /up answers, /auth/login redirects to the IdP, a forced error lands in GlitchTip, a
+The D6 acceptance, cheap, against the app as served (while cnfs up runs, its services
+bound): /up answers, /auth/login redirects to the IdP, a forced error lands in GlitchTip, a
 trace in Tempo. One row each: CHECK STATUS DETAIL. --login also signs in through Authentik,
 headless, as its bootstrap admin, to the app's /me (claiming an unclaimed root with its
 bootstrap link token). The app is [app] in CNFS_APPS_HOME, else the one you are in. Exit 1 if
@@ -153,14 +144,31 @@ any fail." \
   --example "cnfs smoke --login --host acme.localhost  # a tenant of a multi-tenant app" \
 
 cli_section "Apps, engines, CI, releases, the gem server, settings"
+cli_cmd services "Bind the services in the app's <name>.yml, without serving
+
+The services: of the app's <name>.yml (beside it, or in the recipes dir beside it; cnfs new
+writes it), each bound to the app through pcm bind, as cnfs up does before it serves:
+authentik (an OIDC client, its callback on CNFS_HOST), glitchtip (a project and its DSN),
+telemetry (Grafana's dashboards dir). The app is read, not booted. One row each: SERVICE
+STATUS DETAIL. Secrets go to CNFS_SECRETS_STORE, never to the screen. The app is [app] in
+CNFS_APPS_HOME, else the one you are in. Exit 1 if any failed or disagrees with the app's
+config. More: cnfs help services." \
+  --opt "--down: Deprovision them instead (pcm unbind; starts nothing)" "${_app[@]}" \
+  --table "SERVICE:service STATUS:status DETAIL:detail" \
+  --example "cnfs services shop" \
+  --example "cnfs services --down  # unbind the app you are in"
 cli_cmd down "Stop what cnfs up started: its whole process group
 
 By the pid cnfs up recorded: TERM to its process group (rails server, or bin/dev's foreman
-and its watchers), KILL after 10 s. Nothing else is touched. Not up is not an error." \
+and its watchers), KILL after 10 s. Its pcm services are shared and stay up; --services stops
+them too (pcm down each service its <name>.yml lists; their bindings are kept). Not up is not
+an error." \
   --alias stop \
   --opt "-a --all: Every server cnfs up started" \
+  --opt "--services: Also stop the app's pcm services (other apps' too, as they are shared)" \
   "${_target[@]}" \
   --example "cnfs down crm" \
+  --example "cnfs down shop --services" \
   --example "cnfs down --all"
 cli_cmd ps "The servers cnfs up started: where, on which port
 
@@ -285,16 +293,16 @@ Through the shell function you are left in it. Same as cnfs new engine." \
 cli_cmd "engine list" "The engine catalog that recipes resolve against
 
 Every gem-local-linked partitia and appwork engine and its gemspec metadata
-(partitia.requires, tenancy, tables, provides, install_after, services, notes): ENGINE
-STATUS TENANCY TABLES REQUIRES PROVIDES SERVICES NOTES; --json and --columns add
+(partitia.requires, tenancy, tables, provides, install_after, notes): ENGINE
+STATUS TENANCY TABLES REQUIRES PROVIDES NOTES; --json and --columns add
 install_after, installer and dir. STATUS ok, invalid (NOTES says why) or uncatalogued (no
 partitia.tenancy)." \
   --alias ls \
-  --table "ENGINE:engine STATUS:status TENANCY:tenancy TABLES:tables[] REQUIRES:requires[] PROVIDES:provides[] SERVICES:services[] NOTES:notes :install_after[] :installer :dir" \
+  --table "ENGINE:engine STATUS:status TENANCY:tenancy TABLES:tables[] REQUIRES:requires[] PROVIDES:provides[] NOTES:notes :install_after[] :installer :dir" \
   --example "cnfs engine list" \
   --example "cnfs engine ls --tenancy=single" \
   --example "cnfs engine ls --requires='*ui' --columns=engine,dir" \
-  --example "cnfs engine list --columns=engine,status,services" \
+  --example "cnfs engine list --columns=engine,status,provides" \
   --example "cnfs engine ls --status=^ok"
 cli_cmd "engine check" "Check the repo's gems against the engine contract (cnfs check)" \
   --opt "-a --all: Also list the checks that pass" \
@@ -466,39 +474,39 @@ cli_help_epilogue() {
 
 cli_topic getting-started "A new app, from nothing to signed in and smoke-tested"
 cli_topic recipes "What a recipe is, where cnfs new finds it, the engine catalog"
-cli_topic services "Engines' services, how cnfs services binds them, secrets"
+cli_topic services "An app's services: its <name>.yml, how cnfs up binds them, secrets"
 cli_topic tenants "Multi-tenant apps: tenants as subdomains of localhost"
 cli_topic engines "The engine contract, the dummy app, moving between them"
 cli_topic settings "Every setting, and where they are kept"
 
 topic_getting_started() {
   cat <<'TOPIC'
-An app's life is five commands, in order (each one's --help has more):
+An app's life is four commands, in order (each one's --help has more):
 
 1. cnfs new multi shop
    rails new with the templates and the multi recipe (the partitia engines,
-   wired), as CNFS_APPS_HOME/shop. Needs rails (ppm install rails). Through
+   wired), as CNFS_APPS_HOME/shop, and shop.yml beside it listing the pcm
+   services it uses (services:). Needs rails (ppm install rails). Through
    the shell function you are left in shop.
-2. cnfs services shop
-   Binds the services its engines declare (authentik, glitchtip,
-   telemetry) through pcm, and stores their settings and secrets for the
-   app. Needs pcm. A row per service: SERVICE STATUS DETAIL.
-3. cnfs up -d
-   In the app: serves it in the background on the first free port from
+2. cnfs up -d
+   In the app: brings up its services (authentik, glitchtip, telemetry)
+   and binds them to it through pcm (a row each: SERVICE STATUS DETAIL),
+   then serves it in the background on the first free port from
    CNFS_PORT (3000), waits until it answers and prints its address,
    http://localhost:3000. cnfs ps lists it, cnfs logs shows its output,
-   cnfs down stops it; without -d it runs here until you stop it.
-4. cnfs bootstrap
+   cnfs down stops it (its services stay up: --services); without -d it
+   runs here until you stop it.
+3. cnfs bootstrap
    The first sign-in: prints ROOT=unclaimed and a LOGIN_URL= to sign in at
    once, which makes you root. A secret: single use.
-5. cnfs smoke
+4. cnfs smoke
    Checks the app as served: /up, the sign-in redirect, an error in
    GlitchTip, a trace in Tempo. A row per check: CHECK STATUS DETAIL.
    --login signs in too, headless.
 
-new, services, bootstrap and up (in an app with partitia-iam) end with
-the next step: next: .... bootstrap and smoke find the port up took.
-cnfs list shows your apps.
+new, bootstrap and up (in an app with partitia-iam) end with the next
+step: next: .... bootstrap and smoke find the port up took. cnfs services
+binds the services alone, without serving. cnfs list shows your apps.
 TOPIC
 }
 
@@ -528,17 +536,29 @@ TOPIC
 
 topic_services() {
   cat <<'TOPIC'
-An engine declares the services it needs in its gemspec metadata,
-partitia.services (e.g. "authentik"). cnfs services boots the app in
-development, collects them from every bundled engine, and binds each to the
-app through pcm (pcm bind <service> --as cnfs/<app>):
+The pcm services an app uses in development are the app's to say, not its
+engines' (in production its config points at real endpoints): services:
+in its <name>.yml, beside the app in CNFS_APPS_HOME (or recipes/<name>.yml
+in a recipes repo such as the testbed):
+
+  services: [authentik, telemetry, glitchtip]
+
+cnfs new writes it: the recipe's services:, else a default for each engine
+in the app's Gemfile (partitia-cognito: authentik; partitia-support:
+telemetry and glitchtip). Edit it to change them. cnfs up runs pcm up for
+each, then binds each to the app through pcm (pcm bind <service> --as
+cnfs/<app>) for the port it serves on, then serves; cnfs services binds
+them alone. cnfs down leaves them running (they are shared); --services
+stops them.
 
   authentik   an OIDC client for the app, its callback
-              http://CNFS_HOST:CNFS_PORT/<cognito mount>/callback. The
-              issuer and client id are checked against the app's config:
-              a difference is a row "mismatch" (exit 1)
+              http://CNFS_HOST:<port>/<cognito mount>/callback. The
+              issuer and client id are checked against the app's config
+              (config/partitia_cognito.yml's development): a difference is
+              a row "mismatch" (exit 1)
   glitchtip   a project, partitia/<app>; its DSN is a secret
-  telemetry   points Grafana at the engine's dashboards/ dir (once)
+  telemetry   points Grafana at partitia-support's dashboards/ dir (once;
+              a checkout of it, through gem-local)
 
 Secrets never reach the screen; they go to CNFS_SECRETS_STORE:
   local  config/partitia_<engine>.local.yml in the app (development only;
@@ -552,7 +572,7 @@ as its sslip.io name: cnfs help tenants). Not localhost (another machine's
 browser), the issuer is written to
 config/partitia_cognito.local.yml too, as Authentik's issuer follows the
 request's host. cnfs services --down unbinds them and removes what it
-stored. Run it again after changing CNFS_HOST or CNFS_PORT.
+stored.
 TOPIC
 }
 
@@ -818,8 +838,9 @@ cmd_new() {
   fi
 
   [[ -d "$dir" ]] || die "no app at $(anfs_display "$dir") afterwards"
+  _new_services "$dir" "$recipe_file"
   _cd_to "$dir"
-  anfs_next "cnfs services $name"
+  anfs_next "cnfs up -d $name"
 }
 
 cmd_list() {
@@ -861,9 +882,9 @@ cmd_list() {
   done < <(printf '%s\n' "${!names[@]}" | sort)
 
   # The catalog's engines: partitia's and appwork's, by their gem's prefix
-  local catalog="$RAILS_TEMPLATES_HOME/catalog.rb" engine tenancy tables requires after provides services installer notes dir
+  local catalog="$RAILS_TEMPLATES_HOME/catalog.rb" engine tenancy tables requires after provides installer notes dir
   if [[ -f "$catalog" ]] && command -v ruby >/dev/null 2>&1; then
-    while IFS="$ANFS_US" read -r engine status tenancy tables requires after provides services installer notes dir; do
+    while IFS="$ANFS_US" read -r engine status tenancy tables requires after provides installer notes dir; do
       [[ -n "$engine" ]] || continue
       rows="$(anfs_row "$engine" "$status" "${engine%%-*}" "" "$dir")"$'\n'"$rows"
     done < <(ruby "$catalog" list 2>/dev/null | sort -r || true)
@@ -1053,6 +1074,8 @@ cmd_up() {
   elif ! _port_free "$port"; then
     die "port $port is busy"
   fi
+  # Its services (its <name>.yml's), up and bound for this port
+  ${CLI_OPT[no-services]:-false} || CNFS_PORT="$port" _up_services "$app"
 
   cd "$app"
   _server_cmd "$app" "$port"
@@ -1126,28 +1149,49 @@ _server_stop() {
   rm -f "$f" "$f.pid"
 }
 
+# down --services: pcm down each service app dirs $@ list (each once). Their bindings stay.
+_down_services() {
+  local app svc seen=" " rc=0
+  for app in "$@"; do
+    _svc_read "$app"
+    for svc in ${SVC_LIST[@]+"${SVC_LIST[@]}"}; do
+      [[ "$seen" != *" $svc "* ]] || continue
+      seen+="$svc "
+      if pcm down "$svc" >&2; then anfs_item "$svc" stopped
+      else warn "pcm down $svc failed"; rc=1; fi
+    done
+  done
+  return $rc
+}
+
 cmd_down() {
-  local f app name n=0
+  local f app name n=0 services="${CLI_OPT[services]:-false}"
+  local -a apps=()
+  ! $services || command -v pcm >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "pcm is not installed (ppm install pcm)"
   if ${CLI_OPT[all]:-false}; then
     [[ $# -eq 0 ]] || anfs_fail "$CLI_EX_USAGE" "--all or a target: pick one"
     for f in "$(_servers_dir)"/*; do
       [[ -f "$f" && "$f" != *.log && "$f" != *.pid ]] || continue
       name="$(_server_get "$f" name)"
+      app="$(_server_get "$f" dir)"
+      [[ ! -f "$app/config/application.rb" ]] || apps+=("$app")
       _server_stop "$f"
       anfs_item "$name" stopped
       n=$((n + 1))
     done
     [[ $n -gt 0 ]] || anfs_info "No server of cnfs's is up"
-    return 0
-  fi
-  app="$(_app_target "${1:-}")"
-  name="$(_app_name "$app")"
-  if f="$(_server_record "$app")"; then
-    _server_stop "$f"
-    anfs_item "$name" stopped
   else
-    anfs_info "$name is not up (cnfs ps)"
+    app="$(_app_target "${1:-}")"
+    name="$(_app_name "$app")"
+    apps=("$app")
+    if f="$(_server_record "$app")"; then
+      _server_stop "$f"
+      anfs_item "$name" stopped
+    else
+      anfs_info "$name is not up (cnfs ps)"
+    fi
   fi
+  ! $services || [[ ${#apps[@]} -eq 0 ]] || _down_services "${apps[@]}" || exit 1
 }
 
 cmd_ps() {
@@ -1432,11 +1476,8 @@ cmd_db_reset() {
 # The seed set of app $1: seeds: in its <name>.yml (beside the app, else recipes/<name>.yml
 # beside it; a relative path is the yml's), else the app's db/seeds/default
 _seed_set() {
-  local app="$1" name yml="" f set=""
-  name="$(_app_name "$app")"
-  for f in "${app%/*}/$name.yml" "${app%/*}/recipes/$name.yml"; do
-    [[ -f "$f" ]] && { yml="$f"; break; }
-  done
+  local app="$1" yml="" set=""
+  yml="$(_app_yml "$app" || true)"
   if [[ -n "$yml" ]]; then
     set="$(sed -nE "s/^seeds:[[:space:]]*[\"']?([^\"'#]*[^\"'#[:space:]])[\"']?.*/\1/p" "$yml" | head -n 1 || true)"
     [[ -z "$set" || "$set" == /* ]] || set="${yml%/*}/$set"
@@ -1884,10 +1925,10 @@ cmd_engine_list() {
   rows="$(ruby "$catalog" list)" || die "the engine catalog could not be read ($(anfs_display "$catalog") list)"
   [[ -z "$rows" ]] || rows+=$'\n'
   # catalog.rb's order, as the declaration has it: what a person reads first, then --json's
-  local engine status tenancy tables requires after provides services installer notes dir
-  while IFS="$ANFS_US" read -r engine status tenancy tables requires after provides services installer notes dir; do
+  local engine status tenancy tables requires after provides installer notes dir
+  while IFS="$ANFS_US" read -r engine status tenancy tables requires after provides installer notes dir; do
     [[ -n "$engine" ]] || continue
-    anfs_row "$engine" "$status" "$tenancy" "$tables" "$requires" "$provides" "$services" "$notes" \
+    anfs_row "$engine" "$status" "$tenancy" "$tables" "$requires" "$provides" "$notes" \
       "$after" "$installer" "$dir"
   done <<< "$rows" | anfs_table
   [[ -n "$rows" ]] || anfs_json_on ||
@@ -2841,24 +2882,121 @@ cmd_gems_key() {
   anfs_result stored "$where" created? true
 }
 
-# --- services: the pcm services an app's engines declare (ARCHITECTURE §9) ----------------------
+# --- services: the pcm services an app declares in its <name>.yml (cli D5) -----------------------
 
-# What the app says, booted in development (one boot): each bundled gem that declares services
-# (gemspec metadata partitia.services), the app's slug (as cognito's installer derives it) and
-# cognito's resolved issuer and client_id. Lines are tagged, so boot noise on stdout is ignored.
-SERVICES_PROBE='
-Gem.loaded_specs.each_value do |s|
-  v = s.metadata["partitia.services"].to_s.strip
-  puts ["cnfs:engine", s.name, v, s.full_gem_path].join("\t") unless v.empty?
+# The services cnfs new writes into an app's <name>.yml, by the engine gem in its Gemfile that
+# talks to them (cli D5: gems don't know pcm). One "gem: services" a line, in the order written.
+CNFS_SERVICE_DEFAULTS='partitia-cognito: authentik
+partitia-support: telemetry glitchtip'
+
+# The app's <name>.yml: beside it, else the recipes dir's of its name (as a testbed has it).
+# Prints the path; fails when there is none.
+_app_yml() {
+  local app="$1" name f
+  name="$(_app_name "$app")"
+  for f in "${app%/*}/$name.yml" "${app%/*}/recipes/$name.yml"; do
+    [[ -f "$f" ]] && { echo "$f"; return 0; }
+  done
+  return 1
+}
+
+# A yml's services:, one a line (a list, or a space-separated string). Nothing when it has none.
+_yml_services() {
+  ruby -ryaml -e '
+    v = (YAML.safe_load_file(ARGV[0]) || {})["services"]
+    puts(v.is_a?(Array) ? v.map(&:to_s) : v.to_s.split)' "$1"
+}
+
+# Whether a yml says services: at all (an empty list included)
+_yml_has_services() {
+  grep -qE '^services:' "$1"
+}
+
+# The defaults for app dir $1: CNFS_SERVICE_DEFAULTS' for each gem its Gemfile names, each once
+_default_services() {
+  local gem svcs svc seen=" "
+  [[ -f "$1/Gemfile" ]] || return 0
+  while IFS=: read -r gem svcs; do
+    grep -qE "^[[:space:]]*gem[[:space:]]+[\"']$gem[\"']" "$1/Gemfile" || continue
+    for svc in $svcs; do
+      [[ "$seen" == *" $svc "* ]] || { echo "$svc"; seen+="$svc "; }
+    done
+  done <<< "$CNFS_SERVICE_DEFAULTS"
+}
+
+# cnfs new: give the app's <name>.yml its services: (the recipe's, else the defaults), unless it
+# already says them. Made beside the app when it has none.
+_new_services() {
+  local app="$1" recipe="$2" yml list=""
+  if yml="$(_app_yml "$app")" && _yml_has_services "$yml"; then return 0; fi
+  if [[ -n "$recipe" && -f "$recipe" ]] && _yml_has_services "$recipe"; then
+    list="$(_yml_services "$recipe" | paste -sd, - | sed 's/,/, /g')"
+  else
+    list="$(_default_services "$app" | paste -sd, - | sed 's/,/, /g')"
+  fi
+  [[ -n "$list" ]] || return 0
+  if [[ -z "$yml" ]]; then
+    yml="${app%/*}/$(_app_name "$app").yml"
+    printf -- '---\n' > "$yml"
+  fi
+  local text=""
+  IFS= read -r -d '' text < "$yml" || true
+  { [[ -z "$text" || "$text" == *$'\n' ]] || echo
+    echo "# The pcm services cnfs up brings up and binds for the app, in development (cli D5)"
+    echo "services: [$list]"; } >> "$yml"
+  anfs_info "Services: $list ($(anfs_display "$yml"))" >&2
+}
+
+# What cnfs services needs, from the app's files, without booting it: its services (the yml's),
+# its slug (as cognito's installer derives it: the module, dasherized), cognito's development
+# issuer and client_id (partitia_cognito.yml, its .local.yml over it, then ENV, as
+# anyway_config resolves them), whether it is multi-tenant (partitia-tenanted in its Gemfile)
+# and the checkout partitia-support's dashboards are in. Tagged lines.
+SERVICES_READ='
+require "yaml"
+require "erb"
+app, yml, gems = ARGV
+(yml.to_s.empty? ? [] : Array((YAML.safe_load_file(yml) || {})["services"]).flat_map { |s| s.to_s.split })
+  .each { |s| puts ["cnfs:service", s].join("\t") }
+mod = File.read(File.join(app, "config/application.rb"))[/^\s*module\s+([A-Z]\w*)/, 1].to_s
+slug = mod.gsub(/([A-Z]+)([A-Z][a-z])/, "\\1_\\2").gsub(/([a-z\d])([A-Z])/, "\\1_\\2").downcase.tr("_", "-")
+puts ["cnfs:slug", slug.gsub(/[^a-z0-9_-]/, "-")].join("\t")
+read = ->(f) { File.exist?(f) ? (YAML.safe_load(ERB.new(File.read(f)).result, aliases: true) || {}) : {} }
+cfg = File.join(app, "config/partitia_cognito.yml")
+if File.exist?(cfg)
+  c = (read.(cfg)["development"] || {}).merge(read.(File.join(app, "config/partitia_cognito.local.yml")))
+  issuer = ENV["PARTITIA_COGNITO_ISSUER"] || c["issuer"]
+  client_id = ENV["PARTITIA_COGNITO_CLIENT_ID"] || c["client_id"]
+  puts ["cnfs:cognito", issuer.to_s, client_id.to_s].join("\t")
 end
-slug = Rails.application.class.module_parent_name.underscore.dasherize.gsub(/[^a-z0-9_-]/, "-")
-puts ["cnfs:slug", slug].join("\t")
-if defined?(Partitia::Cognito::Config)
-  c = Partitia::Cognito::Config.new
-  puts ["cnfs:cognito", c.issuer.to_s, c.client_id.to_s].join("\t")
-end
-puts "cnfs:tenanted" if defined?(Partitia::Tenanted)
+gemfile = File.join(app, "Gemfile")
+gemfile = File.exist?(gemfile) ? File.read(gemfile) : ""
+puts "cnfs:tenanted" if gemfile.match?(/^\s*gem\s+["\x27]partitia-tenanted["\x27]/)
+lock = File.join(app, "Gemfile.lock")
+dir = File.exist?(lock) && File.read(lock)[/^PATH\n  remote: (\S+)\n  specs:\n    partitia-support \(/, 1]
+dir ||= File.join(gems, "partitia-support") if gems && File.directory?(File.join(gems.to_s, "partitia-support"))
+puts ["cnfs:dashboards", File.expand_path(dir, app)].join("\t") if dir
 '
+
+# Read the app's services and settings (SERVICES_READ) into SVC_*; SVC_LIST the services, in order
+_svc_read() {
+  local app="$1" yml="" out tag a b
+  yml="$(_app_yml "$app" || true)"
+  SVC_YML="$yml"
+  out="$(ruby -e "$SERVICES_READ" "$app" "$yml" "${RUBY_LOCAL_GEMS_HOME:-$XDG_DATA_HOME/gems}")" ||
+    die "could not read $(anfs_display "$app")'s services and settings${yml:+ ($(anfs_display "$yml"))}"
+  SVC_SLUG="" SVC_COGNITO_SET="" SVC_ISSUER="" SVC_CLIENT_ID="" SVC_TENANTED="" SVC_DASHBOARDS=""
+  SVC_LIST=()
+  while IFS=$'\t' read -r tag a b; do
+    case "$tag" in
+      cnfs:service) [[ " ${SVC_LIST[*]} " == *" $a "* ]] || SVC_LIST+=("$a") ;;
+      cnfs:slug) SVC_SLUG="$a" ;;
+      cnfs:cognito) SVC_COGNITO_SET=1 SVC_ISSUER="$a" SVC_CLIENT_ID="$b" ;;
+      cnfs:tenanted) SVC_TENANTED=1 ;;
+      cnfs:dashboards) SVC_DASHBOARDS="$a" ;;
+    esac
+  done <<< "$out"
+}
 
 _svc_row() {
   SVC_ROWS+="$(anfs_row "$1" "$2" "${3:-}")"$'\n'
@@ -2936,7 +3074,9 @@ _svc_authentik() {
     SVC_ISSUER="$issuer" note="; issuer in $where$note"
   elif [[ -n "$(_local_delete cognito issuer)" ]]; then
     # What the app says now, without the local file's
-    SVC_ISSUER="$(_rails_in runner -e development "$SERVICES_PROBE" 2>/dev/null | awk -F'\t' '$1 == "cnfs:cognito" { v = $2 } END { print v }')"
+    local issuer_now="$SVC_ISSUER"
+    _svc_read "$SVC_APP"
+    [[ -n "$SVC_ISSUER" ]] || SVC_ISSUER="$issuer_now"
     note="; issuer removed from config/partitia_cognito.local.yml$note"
   fi
   [[ "$issuer" == "$SVC_ISSUER" ]] || what+="issuer ${SVC_ISSUER:-unset}, pcm's $issuer; "
@@ -2979,9 +3119,9 @@ _svc_telemetry() {
     _svc_row telemetry configured "GRAFANA_DASHBOARDS_DIR=$cur ($(anfs_display "$env_file"))"
     return 0
   fi
-  gem="${SVC_GEM_DIR[telemetry]:-}"
+  gem="$SVC_DASHBOARDS"
   [[ -z "$gem" ]] || gem="$(anfs_canon "$gem" || true)"
-  [[ -n "$gem" ]] || { _svc_row telemetry missing "the gem that declares it has no dir"; return 0; }
+  [[ -n "$gem" ]] || { _svc_row telemetry missing "no checkout of partitia-support for its dashboards (gem-local build)"; return 0; }
   dir="$gem/dashboards"
   if [[ ! -d "$dir" ]]; then
     # Only in a checkout: never in an installed gem
@@ -3077,55 +3217,78 @@ _app_arg() {
   _app_target "$@"
 }
 
-cmd_services() {
+# The secrets store is one cnfs knows, and its tool is there (when it is needed)
+_svc_need() {
   command -v pcm >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "pcm is not installed (ppm install pcm)"
-  SVC_DOWN="${CLI_OPT[down]:-false}"
   case "$CNFS_SECRETS_STORE" in
     local) ;;
     fnox) $SVC_DOWN || command -v fnox >/dev/null 2>&1 ||
             anfs_fail "$EX_UNAVAIL" "CNFS_SECRETS_STORE is fnox but fnox is not installed" ;;
     *) die "CNFS_SECRETS_STORE is local or fnox, not '$CNFS_SECRETS_STORE'" ;;
   esac
-  SVC_APP="$(_app_arg "${1:-}")"
-  cd "$SVC_APP"
-  _need_rails
+}
 
-  local probe tag a b c svc
-  probe="$(_rails_in runner -e development "$SERVICES_PROBE")" || die "the app did not boot (bin/rails runner -e development)"
-  SVC_SLUG="" SVC_COGNITO_SET="" SVC_ISSUER="" SVC_CLIENT_ID="" SVC_TENANTED=""
-  declare -gA SVC_GEM_DIR=() SVC_BY=()
-  local -a order=()
-  while IFS=$'\t' read -r tag a b c; do
-    case "$tag" in
-      cnfs:slug) SVC_SLUG="$a" ;;
-      cnfs:cognito) SVC_COGNITO_SET=1 SVC_ISSUER="$a" SVC_CLIENT_ID="$b" ;;
-      cnfs:tenanted) SVC_TENANTED=1 ;;
-      cnfs:engine)
-        for svc in $b; do
-          [[ -n "${SVC_BY[$svc]:-}" ]] || order+=("$svc")
-          SVC_BY[$svc]+="${SVC_BY[$svc]:+ }$a"
-          SVC_GEM_DIR[$svc]="$c"
-        done ;;
-    esac
-  done <<< "$probe"
-  [[ "$SVC_SLUG" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "no usable slug for the app (got '$SVC_SLUG')"
-
+# Bind (or with SVC_DOWN, unbind) app $1's services through pcm: SVC_ROWS, SVC_FAILED
+_svc_bind_all() {
+  local svc
+  SVC_APP="$1"
+  _svc_read "$SVC_APP"
   SVC_ROWS="" SVC_FAILED=0
-  for svc in "${order[@]}"; do
+  [[ ${#SVC_LIST[@]} -eq 0 || "$SVC_SLUG" =~ ^[a-z0-9][a-z0-9-]*$ ]] ||
+    die "no usable slug for the app (got '$SVC_SLUG' from config/application.rb's module)"
+  for svc in ${SVC_LIST[@]+"${SVC_LIST[@]}"}; do
     case "$svc" in
       authentik) _svc_authentik ;;
       glitchtip) _svc_glitchtip ;;
       telemetry) _svc_telemetry ;;
-      *) _svc_row "$svc" unsupported "${SVC_BY[$svc]} declares it; cnfs services does not know it" ;;
+      *) _svc_row "$svc" unsupported "$(anfs_display "$SVC_YML") names it; cnfs services does not know it" ;;
     esac
   done
+}
+
+# Nothing to bind: say where services: goes
+_svc_none() {
+  if [[ -n "$SVC_YML" ]]; then
+    anfs_info "No services: in $(anfs_display "$SVC_YML")" >&2
+  else
+    anfs_info "$(_app_name "$SVC_APP") has no <name>.yml beside it (cnfs new writes one, with services:)" >&2
+  fi
+}
+
+cmd_services() {
+  SVC_DOWN="${CLI_OPT[down]:-false}"
+  _svc_need
+  local app
+  app="$(_app_arg "${1:-}")"
+  cd "$app"
+  _svc_bind_all "$app"
   printf '%s' "$SVC_ROWS" | anfs_table
-  [[ ${#order[@]} -gt 0 ]] || anfs_json_on || anfs_info "No engine in $(anfs_display "$SVC_APP") declares a service" >&2
+  [[ ${#SVC_LIST[@]} -gt 0 ]] || anfs_json_on || _svc_none
   [[ $SVC_FAILED -eq 0 ]] || exit 1
   # On stderr: stdout is the table
   if ! $SVC_DOWN; then
     anfs_next --err "cnfs up -d${1:+ $1}"
   fi
+}
+
+# cnfs up: pcm up each of the app's services, then bind them for the port it is served on. The
+# table on stderr (up's stdout is its URL); a failed one stops up.
+_up_services() {
+  local app="$1" svc
+  SVC_DOWN=false
+  _svc_read "$app"
+  [[ ${#SVC_LIST[@]} -gt 0 ]] || return 0
+  _svc_need
+  for svc in "${SVC_LIST[@]}"; do
+    case "$svc" in authentik | glitchtip | telemetry) ;; *) continue ;; esac
+    pcm up "$svc" >&2 || die "pcm up $svc failed (cnfs up --no-services serves the app without them)"
+  done
+  _svc_bind_all "$app"
+  local name st detail
+  while IFS="$ANFS_US" read -r name st detail; do
+    [[ -z "$name" ]] || anfs_item "$name" "$st" ${detail:+"$detail"} >&2
+  done <<< "$SVC_ROWS"
+  [[ $SVC_FAILED -eq 0 ]] || die "a service did not bind (cnfs services $(_app_name "$app") for the rows)"
 }
 
 # --- smoke: the D6 acceptance, cheap (curl + pcm exec) -------------------------------------------

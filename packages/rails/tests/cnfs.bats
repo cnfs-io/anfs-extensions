@@ -56,7 +56,7 @@ engine() {
   run "$CNFS" help
   [ "$status" -eq 0 ]
   [[ "$output" == *"An app, from new to signed in:"* ]]
-  [[ "$output" == *"1. new "* && "$output" == *"2. services "* && "$output" == *"5. smoke "* ]]
+  [[ "$output" == *"1. new "* && "$output" == *"2. up, "* && "$output" == *"4. smoke "* ]]
   [[ "$output" == *"Apps, engines, CI, releases, the gem server, settings:"* ]]
   [[ "$output" == *$'\n  engine '* && "$output" == *$'\n  template '* ]]
   [[ "$output" == *"services"* && "$output" == *"smoke"* ]]
@@ -95,14 +95,14 @@ engine() {
   run "$CNFS" help settings
   [[ "$output" == *"CNFS_SMOKE_TIMEOUT"* && "$output" == *"cnfs config list"* ]]
   run "$CNFS" help getting-started
-  [[ "$output" == *"1. cnfs new multi shop"* && "$output" == *"5. cnfs smoke"* ]]
+  [[ "$output" == *"1. cnfs new multi shop"* && "$output" == *"4. cnfs smoke"* ]]
 }
 
 @test "a command's --help shows its full description and examples; -h its summary" {
   run "$CNFS" services --help
   [ "$status" -eq 0 ]
-  [ "${lines[0]}" = "Provision the pcm services the app's engines declare" ]
-  [[ "$output" == *"Secrets go to CNFS_SECRETS_STORE"* ]]
+  [ "${lines[0]}" = "Bind the services in the app's <name>.yml, without serving" ]
+  [[ "${output//$'\n'/ }" == *"Secrets go to CNFS_SECRETS_STORE"* ]]
   [[ "$output" == *"\$ cnfs services shop"* ]]
   run "$CNFS" new --help
   # the description is wrapped: as one line
@@ -194,6 +194,35 @@ EOF
   CNFS_APPS_HOME="$HOME/apps" run "$CNFS" new multi dust
   [ "$status" -eq 0 ]
   [ "$(cat "$CALLS")" = "script dust $TEMPLATES/recipes/multi.yml" ]
+}
+
+@test "new writes the app's <name>.yml services: from its Gemfile's engines, else the recipe's; one there stays" {
+  export CNFS_APPS_HOME="$HOME/apps"
+  stub rails <<'EOF'
+mkdir -p "$2/config" && touch "$2/config/application.rb"
+[[ -n "${NO_GEMS:-}" ]] || printf 'gem "partitia-support", path: "x"\ngem "partitia-cognito"\n' > "$2/Gemfile"
+EOF
+  run --separate-stderr "$CNFS" new demo
+  [ "$status" -eq 0 ]
+  [ "$(head -n 1 "$HOME/apps/demo.yml")" = "---" ]
+  [ "$(sed -n '$p' "$HOME/apps/demo.yml")" = "services: [authentik, telemetry, glitchtip]" ]
+  [[ "$stderr" == *"Services: authentik, telemetry, glitchtip (~/apps/demo.yml)"* ]]
+  # Made again: the person's list stays
+  printf 'services: [authentik]\n' > "$HOME/apps/demo.yml"
+  run "$CNFS" new -f demo
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HOME/apps/demo.yml")" = "services: [authentik]" ]
+  # The recipe's services: win; a yml beside the app without them gets them added
+  printf 'templates: {}\nservices: [glitchtip]\n' > "$HOME/apps/r.yml"
+  printf 'templates: {}' > "$HOME/apps/two.yml"
+  run "$CNFS" new r two
+  [ "$status" -eq 0 ]
+  [ "$(head -n 1 "$HOME/apps/two.yml")" = "templates: {}" ]
+  [ "$(sed -n '$p' "$HOME/apps/two.yml")" = "services: [glitchtip]" ]
+  # No engine that uses one: no yml
+  NO_GEMS=1 run "$CNFS" new three
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/apps/three.yml" ]
 }
 
 @test "new refuses an app that is there, and -f replaces it" {
@@ -764,7 +793,7 @@ catalog_home() {
   [ "${#lines[@]}" -eq 4 ]
   [[ "${lines[0]}" == "appwork-odd"$'\t'"uncatalogued"$'\t'* ]]
   [[ "${lines[1]}" == "appwork-okf"$'\t'"invalid"$'\t'"any"$'\t'*"requires appwork-gone, which is not linked"* ]]
-  [[ "${lines[3]}" == "partitia-tenanted"$'\t'"ok"$'\t'"multi"$'\t'"global"$'\t'"partitia-support"$'\t'"-"$'\t'"-"$'\t'* ]]
+  [ "${lines[3]}" = "partitia-tenanted"$'\t'"ok"$'\t'"multi"$'\t'"global"$'\t'"partitia-support"$'\t'"-"$'\t'"-" ]
   # install_after, installer and dir are --json's, and --columns'
   run "$CNFS" engine list partitia-tenanted --columns=engine,installer
   [ "$output" = "partitia-tenanted"$'\t'"partitia:tenanted:install" ]
@@ -827,22 +856,27 @@ catalog_home() {
   [ "$status" -eq 1 ]
 }
 
-# An app at $HOME/shop whose bin/rails answers the services probe with $PROBE (default: cognito
-# and telemetry, cognito's config agreeing with pcm), and a pcm that records how it was run and
-# prints what the hooks print. The DSN's key is "sekrit": it must never be shown.
+# An app at $HOME/shop as cnfs services reads it, never booting it (bin/rails records a boot):
+# $HOME/shop.yml lists $SERVICES (default authentik, telemetry, glitchtip), cognito's
+# development config says $ISSUER (default agreeing with pcm), the Gemfile has
+# partitia-tenanted when $TENANTED is set, and partitia-support is a checkout ($HOME/gems/support,
+# its dashboards'). A pcm that records how it was run and prints what the hooks print. The DSN's
+# key is "sekrit": it must never be shown.
 services_app() {
-  local tgem="$HOME/gems/telemetry"
+  local tgem="$HOME/gems/support"
   mkdir -p "$HOME/shop/config" "$HOME/shop/bin" "$tgem"
-  touch "$HOME/shop/config/application.rb"
+  printf 'module Shop\n  class Application < Rails::Application\n  end\nend\n' > "$HOME/shop/config/application.rb"
   printf 'Rails.application.routes.draw do\n  mount Partitia::Cognito::Engine => "/login-here"\nend\n' > "$HOME/shop/config/routes.rb"
+  printf 'development:\n  issuer: %s\n  client_id: shop\ntest:\n  issuer: http://authentik.test/\n' \
+    "${ISSUER:-http://localhost:9000/application/o/shop/}" > "$HOME/shop/config/partitia_cognito.yml"
+  printf 'source "https://rubygems.org"\ngem "partitia-support"\ngem "partitia-cognito"\n%s' \
+    "${TENANTED:+gem \"partitia-tenanted\"$'\n'}" > "$HOME/shop/Gemfile"
+  printf 'PATH\n  remote: %s\n  specs:\n    partitia-support (0.1.0)\n\nGEM\n' "$tgem" > "$HOME/shop/Gemfile.lock"
+  printf -- '---\nservices: [%s]\n' "${SERVICES-authentik, telemetry, glitchtip}" > "$HOME/shop.yml"
   printf '/log/*' > "$HOME/shop/.gitignore"
-  : "${PROBE:=cnfs:engine\tpartitia-cognito\tauthentik\t$HOME/gems/cognito\ncnfs:engine\tpartitia-telemetry\ttelemetry glitchtip\t$tgem\ncnfs:slug\tshop\ncnfs:cognito\thttp://localhost:9000/application/o/shop/\tshop\n}"
-  export PROBE
   cat > "$HOME/shop/bin/rails" <<'EOF'
 #!/usr/bin/env bash
-echo "bin/rails $1 $2 $3" >> "$CALLS"
-echo "boot noise"
-printf '%b' "$PROBE"
+echo "bin/rails $*" >> "$CALLS"
 EOF
   chmod +x "$HOME/shop/bin/rails"
   stub pcm <<'EOF'
@@ -857,7 +891,7 @@ case "$1 $2" in
 esac
 exit 0
 EOF
-  # Dashboards come from the telemetry gem's checkout
+  # Dashboards come from partitia-support's checkout
   git -C "$tgem" init -q
   cd "$HOME/shop"
 }
@@ -866,11 +900,12 @@ EOF
   services_app
   CNFS_PORT=4000 run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
-  grep -qx "bin/rails runner -e development" "$CALLS"
+  # Read, not booted
+  ! grep -q "^bin/rails" "$CALLS"
   grep -qx "pcm bind authentik --as cnfs/shop slug=shop redirect=http://localhost:4000/login-here/callback" "$CALLS"
   grep -qx "pcm bind glitchtip --as cnfs/shop org=partitia project=shop" "$CALLS"
   [ "${lines[0]}" = "authentik"$'\t'"provisioned"$'\t'"http://localhost:9000/application/o/shop/" ]
-  [[ "${lines[1]}" == "telemetry"$'\t'"configured"$'\t'"GRAFANA_DASHBOARDS_DIR=$HOME/gems/telemetry/dashboards"* ]]
+  [[ "${lines[1]}" == "telemetry"$'\t'"configured"$'\t'"GRAFANA_DASHBOARDS_DIR=$HOME/gems/support/dashboards"* ]]
   [ "${lines[2]}" = "glitchtip"$'\t'"provisioned"$'\t'"error_dsn in config/partitia_telemetry.local.yml" ]
   [ "${#lines[@]}" -eq 3 ]
   [[ "$output$stderr" != *sekrit* ]]
@@ -880,8 +915,7 @@ EOF
 }
 
 @test "services also registers every tenant subdomain's callback, as a regex, when the app has tenanted" {
-  PROBE='cnfs:engine\tpartitia-cognito\tauthentik\t/x\ncnfs:slug\tshop\ncnfs:cognito\thttp://localhost:9000/application/o/shop/\tshop\ncnfs:tenanted\n'
-  services_app
+  SERVICES=authentik TENANTED=1 services_app
   CNFS_PORT=4000 run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
   grep -qxF 'pcm bind authentik --as cnfs/shop slug=shop redirect=http://localhost:4000/login-here/callback redirect_regex=http://[a-z0-9-]+\.localhost:4000/login-here/callback' "$CALLS"
@@ -916,8 +950,7 @@ EOF
 }
 
 @test "services on an IP registers its tenants' callbacks on its sslip.io name; with CNFS_IP_DNS off none, and says so" {
-  PROBE='cnfs:engine\tpartitia-cognito\tauthentik\t/x\ncnfs:slug\tshop\ncnfs:cognito\thttp://localhost:9000/application/o/shop/\tshop\ncnfs:tenanted\n'
-  services_app
+  SERVICES=authentik TENANTED=1 services_app
   CNFS_HOST=172.31.16.185 run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
   grep -qxF 'pcm bind authentik --as cnfs/shop slug=shop redirect=http://172-31-16-185.sslip.io:3000/login-here/callback redirect_regex=http://[a-z0-9-]+\.172-31-16-185\.sslip\.io:3000/login-here/callback host=172-31-16-185.sslip.io' "$CALLS"
@@ -950,8 +983,8 @@ EOF
   services_app
   local env="$XDG_CONFIG_HOME/pcm/containers/telemetry/local.env"
   run "$CNFS" services
-  [ -f "$HOME/gems/telemetry/dashboards/.keep" ]
-  [ "$(cat "$env")" = "GRAFANA_DASHBOARDS_DIR=$HOME/gems/telemetry/dashboards" ]
+  [ -f "$HOME/gems/support/dashboards/.keep" ]
+  [ "$(cat "$env")" = "GRAFANA_DASHBOARDS_DIR=$HOME/gems/support/dashboards" ]
   run "$CNFS" services
   [ "$(wc -l < "$env" | tr -d ' ')" = 1 ]
   echo "GRAFANA_DASHBOARDS_DIR=/mine" > "$env"
@@ -963,24 +996,33 @@ EOF
 }
 
 @test "services reports a cognito config that disagrees with pcm, and exits 1" {
-  PROBE='cnfs:engine\tpartitia-cognito\tauthentik\t/x\ncnfs:slug\tshop\ncnfs:cognito\thttp://idp.example/\tshop\n'
-  services_app
+  SERVICES=authentik ISSUER=http://idp.example/ services_app
   run --separate-stderr "$CNFS" services
   [ "$status" -eq 1 ]
   [ "$output" = "authentik"$'\t'"mismatch"$'\t'"development config: issuer http://idp.example/, pcm's http://localhost:9000/application/o/shop/" ]
 }
 
 @test "services: an unknown service is unsupported; no services, nothing to do" {
-  PROBE='cnfs:engine\tpartitia-mail\tmailpit\t/x\ncnfs:slug\tshop\n'
-  services_app
+  SERVICES=mailpit services_app
   run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
-  [ "$output" = "mailpit"$'\t'"unsupported"$'\t'"partitia-mail declares it; cnfs services does not know it" ]
+  [ "$output" = "mailpit"$'\t'"unsupported"$'\t'"~/shop.yml names it; cnfs services does not know it" ]
   ! grep -q '^pcm bind' "$CALLS"
-  PROBE='cnfs:slug\tshop\n' run --separate-stderr "$CNFS" services
+  printf -- '---\nservices: []\n' > "$HOME/shop.yml"
+  run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
   [ -z "$output" ]
-  [[ "$stderr" == *"No engine in ~/shop declares a service"* ]]
+  [[ "$stderr" == *"No services: in ~/shop.yml"* ]]
+  rm "$HOME/shop.yml"
+  run --separate-stderr "$CNFS" services
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"shop has no <name>.yml beside it"* ]]
+  # A testbed's: recipes/<name>.yml
+  mkdir -p "$HOME/recipes"
+  printf -- '---\nservices: authentik\n' > "$HOME/recipes/shop.yml"
+  run --separate-stderr "$CNFS" services
+  [ "$status" -eq 0 ]
+  [[ "$output" == "authentik"$'\t'"provisioned"* ]]
 }
 
 @test "services --down deprovisions with the same settings and stores nothing" {
@@ -1034,6 +1076,7 @@ EOF
   services_app
   mkdir -p "$HOME/apps"
   mv "$HOME/shop" "$HOME/apps/shop"
+  mv "$HOME/shop.yml" "$HOME/apps/shop.yml"
   cd "$HOME"
   CNFS_APPS_HOME="$HOME/apps" run --separate-stderr "$CNFS" services shop
   [ "$status" -eq 0 ]
@@ -1372,7 +1415,7 @@ EOF2
   export CNFS_APPS_HOME="$HOME/apps"
   run "$CNFS" new demo
   [ "$status" -eq 0 ]
-  [ "${lines[-1]}" = "next: cnfs services demo" ]
+  [ "${lines[-1]}" = "next: cnfs up -d demo" ]
   run "$CNFS" new demo2 -q
   [[ "$output" != *"next:"* ]]
   unset CNFS_APPS_HOME
@@ -1775,6 +1818,49 @@ EOF2
   run --separate-stderr "$CNFS" ps
   [ -z "$output" ]
   [[ "$stderr" == *"No server of cnfs's is up"* ]]
+}
+
+@test "up brings the app's services up and binds them for its port first; down leaves them, --services stops them" {
+  web_app
+  printf 'module Web\nend\n' > "$HOME/web/config/application.rb"
+  printf -- '---\nservices: [authentik, glitchtip]\n' > "$HOME/web.yml"
+  stub pcm <<'EOF2'
+echo "pcm $*" >> "$CALLS.pcm"
+[[ " $* " == *" ${PCM_FAIL:-none} "* ]] && exit 1
+case "$1 $2" in
+  "bind authentik") printf 'ISSUER=http://localhost:9000/application/o/web/\nCLIENT_ID=web\n' ;;
+  "bind glitchtip") printf 'DSN=http://sekrit@localhost:8000/3\n' ;;
+esac
+exit 0
+EOF2
+  cd "$HOME/web"
+  run --separate-stderr "$CNFS" up -d
+  [ "$status" -eq 0 ]
+  [ "$output" = "http://localhost:4310" ]
+  [ "$(cat "$CALLS.pcm")" = "pcm up authentik
+pcm up glitchtip
+pcm bind authentik --as cnfs/web slug=web redirect=http://localhost:4310/auth/callback
+pcm bind glitchtip --as cnfs/web org=partitia project=web" ]
+  [[ "$stderr" == *"authentik"*"provisioned"* && "$stderr" == *"glitchtip"*"provisioned"* ]]
+  [[ "$output$stderr" != *sekrit* ]]
+  : > "$CALLS.pcm"
+  run --separate-stderr "$CNFS" down
+  [ "$status" -eq 0 ]
+  [ ! -s "$CALLS.pcm" ]
+  # --no-services leaves them alone; --services stops them, their bindings kept
+  run --separate-stderr "$CNFS" up -d --no-services
+  [ "$status" -eq 0 ]
+  [ ! -s "$CALLS.pcm" ]
+  run --separate-stderr "$CNFS" down --services
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS.pcm")" = "pcm down authentik
+pcm down glitchtip" ]
+  # A service that does not come up stops up: nothing served
+  : > "$CALLS"
+  PCM_FAIL=glitchtip run --separate-stderr "$CNFS" up -d
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"pcm up glitchtip failed"* ]]
+  ! grep -q '^server' "$CALLS"
 }
 
 @test "up on an IP serves its sslip.io name: the URL, and Rails' development hosts let it and its subdomains in" {

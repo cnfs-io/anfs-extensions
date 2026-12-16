@@ -11,7 +11,9 @@
 #   partitia.install_after  engines whose installer runs before its own when both are in the app
 #   partitia.groups         Bundler groups for its Gemfile line (dev: development test)
 #   partitia.notes          one line a person or the recipe builder should read before choosing it
-#   partitia.services       the pcm services it talks to (cnfs services)
+#
+# The pcm services an app runs in development are the app's, not an engine's (cli D5): its
+# <name>.yml's services:, which cnfs new writes.
 #
 # Lists are space-separated; a missing key is none. The installer is <prefix>:<dir>:install when
 # the gem has lib/generators/<prefix>/<dir>/install/install_generator.rb.
@@ -34,12 +36,12 @@ module CnfsCatalog
   FAMILIES = %w[partitia appwork].freeze
   TENANCIES = %w[single multi any].freeze
   TABLES = %w[tenant global none].freeze
-  LISTS = %w[requires provides install_after groups services].freeze
+  LISTS = %w[requires provides install_after groups].freeze
 
   class Error < StandardError; end
 
   Engine = Struct.new(:name, :prefix, :short, :dir, :tenancy, :tables, :requires, :provides,
-                      :install_after, :groups, :services, :notes, :installer, keyword_init: true) do
+                      :install_after, :groups, :notes, :installer, keyword_init: true) do
     def catalogued? = !tenancy.nil?
     def to_s = name
   end
@@ -63,7 +65,7 @@ module CnfsCatalog
       tenancy: meta["partitia.tenancy"]&.strip, tables: list.call("tables"),
       requires: list.call("requires"), provides: list.call("provides"),
       install_after: list.call("install_after"), groups: list.call("groups"),
-      services: list.call("services"), notes: meta["partitia.notes"].to_s.strip,
+      notes: meta["partitia.notes"].to_s.strip,
       installer: File.file?(generator) ? "#{prefix}:#{short}:install" : nil
     )
   end
@@ -227,7 +229,7 @@ module CnfsCatalog
                  end
         notes = problems.any? ? problems.join("; ") : e.notes
         puts [e.name, status, e.tenancy, e.tables.join(" "), e.requires.join(" "), e.install_after.join(" "),
-              e.provides.join(" "), e.services.join(" "), e.installer, notes, e.dir].map(&:to_s).join(US)
+              e.provides.join(" "), e.installer, notes, e.dir].map(&:to_s).join(US)
       end
     when "resolve"
       tenancy = nil
