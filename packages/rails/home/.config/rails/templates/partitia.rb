@@ -603,26 +603,53 @@ def partitia_erb_layout
   gsub_file erb, stock, body
 end
 
+PARTITIA_ACTOR_WIRING_MARKER = "# cnfs new: the actor wired to partitia-iam"
+
+# Who a request acts as and where a signed-out visitor signs in, once for the shell and every
+# engine (partitia-support's actor seams, config/initializers/partitia_support.rb): the
+# signed-in principal, and cognito's sign-in
+def partitia_actor_wiring
+  return unless partitia_has?("iam")
+
+  initializer = "config/initializers/partitia_support.rb"
+  path = File.join(destination_root, initializer)
+  return if File.exist?(path) && File.read(path).include?(PARTITIA_ACTOR_WIRING_MARKER)
+
+  sign_in = if !partitia_has?("cognito")
+              nil
+            elsif partitia_has?("tenanted", "ui")
+              "->(controller_or_view) { controller_or_view.partitia_cognito.login_path unless " \
+                "Partitia::Ui.context.call(controller_or_view) == :platform } # the apex has no sign-in"
+            else
+              "->(controller_or_view) { controller_or_view.partitia_cognito.login_path }"
+            end
+  wiring = <<~RUBY
+    #{PARTITIA_ACTOR_WIRING_MARKER} (the app's: edit freely)
+    # Who a request acts as, for the shell and every engine (default: the controller's
+    # current_user, which partitia-iam's Authenticatable defines)
+    Partitia::Support.current_actor = ->(_controller) { Partitia::Iam::Current.user }
+  RUBY
+  wiring += "# Where a signed-out visitor signs in (an engine's sign-in card, the shell's link)\n" \
+            "Partitia::Support.sign_in_path  = #{sign_in}\n" if sign_in
+  return create_file(initializer, "# partitia-support configuration (partitia-support's README)\n\n#{wiring}") unless File.exist?(path)
+
+  append_to_file initializer, "\n#{wiring}"
+end
+
 PARTITIA_UI_WIRING_MARKER = "# cnfs new: the shell wired to partitia-iam and partitia-cognito"
 
-# The shell's seams (config/initializers/partitia_ui.rb, partitia:ui:install's) wired to iam and
-# cognito, and /me in the menu
+# The shell's sign-out (config/initializers/partitia_ui.rb, partitia:ui:install's) wired to
+# cognito, and /me in the menu; who is signed in and the sign-in link are partitia-support's
+# actor seams (partitia_actor_wiring)
 def partitia_ui_wiring
   return unless partitia_has?("ui", "iam", "cognito")
 
   initializer = "config/initializers/partitia_ui.rb"
   return if File.read(File.join(destination_root, initializer)).include?(PARTITIA_UI_WIRING_MARKER)
 
-  sign_in = if partitia_has?("tenanted")
-              "->(view) { view.partitia_cognito.login_path unless Partitia::Ui.context.call(view) == :platform } # the apex has no sign-in"
-            else
-              "->(view) { view.partitia_cognito.login_path }"
-            end
   append_to_file initializer, <<~RUBY
 
     #{PARTITIA_UI_WIRING_MARKER} (the app's: edit freely)
-    Partitia::Ui.current_user  = ->(_view) { Partitia::Iam::Current.user }
-    Partitia::Ui.sign_in_path  = #{sign_in}
     Partitia::Ui.sign_out_path = ->(view) { view.partitia_cognito.logout_path }
     Partitia::Support.navigation.add(:main, :me, context: %i[default tenant], label: "navigation.me",
                                      path: "/me", icon: "user", order: 90)
@@ -653,23 +680,20 @@ end
 
 PARTITIA_CHATTER_WIRING_MARKER = "# cnfs new: chatter wired to partitia-iam"
 
-# appwork-chatter's seams (config/initializers/appwork_chatter.rb, its installer's) wired to the
-# signed-in principal: principals chat, any human principal is someone to message, and a
-# signed-out visitor signs in through cognito
+# appwork-chatter's own seams (config/initializers/appwork_chatter.rb, its installer's) wired to
+# partitia-iam: principals chat (the actor is one, partitia_actor_wiring), and any human
+# principal is someone to message
 def partitia_chatter_wiring
   return unless partitia_has?("appwork-chatter", "iam")
 
   initializer = "config/initializers/appwork_chatter.rb"
   return if File.read(File.join(destination_root, initializer)).include?(PARTITIA_CHATTER_WIRING_MARKER)
 
-  sign_in = partitia_has?("cognito") ? "->(controller) { controller.partitia_cognito.login_path }" : "nil"
   append_to_file initializer, <<~RUBY
 
     #{PARTITIA_CHATTER_WIRING_MARKER} (the app's: edit freely)
     Partitia::Support.extend_model "Partitia::Iam::Principal", with: "Appwork::Chatter::Participant"
-    Appwork::Chatter.current_participant    = ->(_controller) { Partitia::Iam::Current.user }
     Appwork::Chatter.participant_candidates = -> { Partitia::Iam::HumanPrincipal.order(:name).to_a }
-    Appwork::Chatter.sign_in_path           = #{sign_in}
   RUBY
 end
 
@@ -720,6 +744,7 @@ def partitia_install
   rails_command "generate partitia:support:telemetry", abort_on_failure: true if partitia_telemetry?
   partitia_me_page
   partitia_authenticatable
+  partitia_actor_wiring
   partitia_ui_wiring
   partitia_chatter_wiring
   partitia_console_guard
