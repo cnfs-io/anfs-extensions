@@ -171,6 +171,18 @@ cli_cmd logs "Show a server's output: what cnfs up -d started" \
   "${_target[@]}" \
   --example "cnfs logs crm" \
   --example "cnfs logs -f"
+cli_cmd console "Open the target's Rails console, under its Ruby and bundle
+
+bin/rails console in the target's app (an engine's dummy), in development, as cnfs up runs
+it. With partitia-dev in its bundle it is partitia-dev's IRB console: each engine's model
+shortcuts (shortcuts lists them), commands and prompt segments. --scratch: on the scratch copy
+of its database (cnfs db --help). What follows -- goes to rails console." \
+  --opt "--scratch: On the scratch copy, tmp/cnfs/development.sqlite3 (made when missing)" \
+  --opt "-s --sandbox: Roll back what the session changes" \
+  --passthrough --arg "[target]: An app, or an engine (its dummy); default: where you are" \
+  --example "cnfs console crm" \
+  --example "cnfs console crm --scratch -s" \
+  --example "cnfs console -- -e test"
 cli_group db "An app's development database: reset, migrate, schema"
 _scratch=(--opt "--scratch: On the scratch copy, tmp/cnfs/development.sqlite3 (made from the development database when missing)")
 cli_cmd "db reset" "Drop, create, load the schema, migrate, seed; refuses while open
@@ -226,19 +238,16 @@ what the other commands take as a target." \
   --example "cnfs ls --layer appwork" \
   --example "cnfs list --layer apps --status=created" \
   --example "cnfs ls 'test*' --json"
-cli_cmd path "Print an app's dir, or an engine's dummy (and back)
+cli_cmd path "An app's dir, or an engine's dummy (and back); cd goes there
 
 With an app's name: its dir in CNFS_APPS_HOME. Without: in an engine's dummy (spec/dummy or
-test/dummy), the engine's root; elsewhere in an engine, its dummy." \
+test/dummy), the engine's root; elsewhere in an engine, its dummy. cnfs cd changes to it,
+through the shell function (~/.config/sh/20-tools/cnfs.sh); without the function, cd prints
+it as path does." \
+  --alias cd \
   --arg "[app]: An app in CNFS_APPS_HOME" \
   --example "cnfs path shop" \
-  --example "cnfs path  # in an engine: its dummy; in the dummy: the engine"
-cli_cmd cd "Change to what path prints (needs the cnfs shell function)
-
-The function is ~/.config/sh/20-tools/cnfs.sh's; without it, cd only says so." \
-  --arg "[app]: An app in CNFS_APPS_HOME" \
-  --example "cnfs cd shop" \
-  --example "cnfs cd  # between an engine and its dummy"
+  --example "cnfs cd  # in an engine: to its dummy; in the dummy: to the engine"
 
 cli_section "Engines, CI and pass-through"
 cli_group engine "Rails engines: new, the catalog, the contract"
@@ -472,7 +481,7 @@ topic_engines() {
 An engine is a gem: cnfs new engine <name> (cnfs engine new) makes one
 of the family with partitia-dev's generator, its dummy app in spec/dummy,
 which is how it runs and is tested on its own. The dummy is an app to
-cnfs: in the engine, cnfs up, down, logs, db, services and smoke act on
+cnfs: in the engine, cnfs up, down, logs, db, console, services and smoke act on
 it (cnfs up crm: crm's, from anywhere).
 
 cnfs path (and cnfs cd) goes between the two: from the dummy to the engine's
@@ -1168,6 +1177,20 @@ _pass_exec() {
   if [[ "$tool" == bundle ]]; then exec "${UNDER[@]}" bundle "$@"; fi
   if [[ -x "bin/$tool" ]]; then exec "${UNDER[@]}" "bin/$tool" "$@"; fi
   exec "${UNDER[@]}" bundle exec "$tool" "$@"
+}
+
+cmd_console() {
+  local app
+  _pass_split "$@"
+  app="$(_app_target "$PASS_TARGET")"
+  if ${CLI_OPT[scratch]:-false}; then
+    _db_scratch "$app"
+    export DATABASE_URL="sqlite3:$DB_SCRATCH"
+    anfs_info "On $(anfs_display "$DB_SCRATCH")" >&2
+  fi
+  local -a args=(console)
+  ! ${CLI_OPT[sandbox]:-false} || args+=(--sandbox)
+  RAILS_ENV="${RAILS_ENV:-development}" _pass_exec rails "$app" "${args[@]}" ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
 }
 
 cmd_rails() {
@@ -2589,10 +2612,6 @@ cmd_path() {
     dir="$(dirname "$dir")"
   done
   die "not in an engine (no spec/dummy or test/dummy here or above)"
-}
-
-cmd_cd() {
-  die "cd requires the cnfs shell function (source ~/.config/sh/20-tools/cnfs.sh)"
 }
 
 # What cli.sh asks for on a tab press (complete_<kind>): one candidate per line, quickly

@@ -1868,3 +1868,25 @@ EOF2
   CNFS_SHOWCASE="$HOME/elsewhere" run "$CNFS" promote single
   [[ "$output" == *"no showcase at ~/elsewhere"* ]]
 }
+
+@test "console runs rails console in development in the target's app, on the scratch copy with --scratch" {
+  db_app
+  cd "$HOME/web"
+  run --separate-stderr "$CNFS" console
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "console RAILS_ENV=development SKIP_TEST_DATABASE= SCRATCH= DATABASE_URL=" ]
+  : > "$CALLS"
+  run --separate-stderr "$CNFS" console --scratch -s -- --noautocomplete
+  [ "$status" -eq 0 ]
+  [ -f tmp/cnfs/development.sqlite3 ]
+  [ "$(sed -n '$p' "$CALLS")" = "console --sandbox --noautocomplete RAILS_ENV=development SKIP_TEST_DATABASE= SCRATCH= DATABASE_URL=sqlite3:$HOME/web/tmp/cnfs/development.sqlite3" ]
+  [[ "$stderr" == *"On ~/web/tmp/cnfs/development.sqlite3"* ]]
+}
+
+@test "cd without the shell function prints what path does" {
+  engine
+  cd "$HOME/eng/lib/eng"
+  run "$CNFS" cd
+  [ "$status" -eq 0 ]
+  [ "$output" = "$HOME/eng/spec/dummy" ]
+}
