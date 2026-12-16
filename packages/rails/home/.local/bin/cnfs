@@ -193,10 +193,24 @@ cli_cmd "db reset" "Drop, create, load the schema, migrate, seed; refuses while 
 
 bin/rails partitia:dev:reset (partitia-dev) in development, the test database left alone. It
 refuses (75) while a process has the SQLite file open: a server would go on serving the old
-file. --scratch resets the copy instead, never the development database." \
-  "${_scratch[@]}" "${_target[@]}" \
+file. --scratch resets the copy instead, never the development database. --seed then loads the
+app's seed set, as cnfs seed does." \
+  "${_scratch[@]}" --opt "--seed: Then load the app's seed set (cnfs seed)" "${_target[@]}" \
   --example "cnfs db reset crm --scratch" \
+  --example "cnfs db reset shop --seed" \
   --example "cnfs down crm && cnfs db reset crm"
+cli_cmd seed "Load the app's seed set: its engines' and its own records, its people
+
+A seed set (partitia-support's Partitia::Support::Seeds) is a directory: seed.yml, people.yml
+and each engine's files as its seed schema says. It is seeds: from the app's <name>.yml (beside
+the app, or in the recipes dir beside it; relative to that file), else the app's
+db/seeds/default. bin/rails partitia:seed in development: per tenant when seed.yml names
+tenants (provisioned when missing), re-runnable (records found by their natural keys). People
+who sign in (seed.yml's sign_in) get authentik users when pcm's authentik bind hook takes users;
+until it does they are listed, and skipped." \
+  "${_scratch[@]}" "${_target[@]}" \
+  --example "cnfs seed shop" \
+  --example "cnfs seed crm --scratch  # crm's dummy, its default set, on the scratch copy"
 cli_cmd "db migrate" "Run the pending migrations, in development" \
   "${_scratch[@]}" "${_target[@]}" \
   --example "cnfs db migrate --scratch"
@@ -1387,6 +1401,77 @@ cmd_db_reset() {
   fi
   _db_rails "$app" partitia:dev:reset || die "partitia:dev:reset failed in $(_app_name "$app")"
   anfs_item "$(anfs_display "$file")" reset
+  ! ${CLI_OPT[seed]:-false} || _seed "$app"
+}
+
+# --- seed: an app's seed set (partitia-support's Partitia::Support::Seeds, cnfs-yrho) ----------
+
+# The seed set of app $1: seeds: in its <name>.yml (beside the app, else recipes/<name>.yml
+# beside it; a relative path is the yml's), else the app's db/seeds/default
+_seed_set() {
+  local app="$1" name yml="" f set=""
+  name="$(_app_name "$app")"
+  for f in "${app%/*}/$name.yml" "${app%/*}/recipes/$name.yml"; do
+    [[ -f "$f" ]] && { yml="$f"; break; }
+  done
+  if [[ -n "$yml" ]]; then
+    set="$(sed -nE "s/^seeds:[[:space:]]*[\"']?([^\"'#]*[^\"'#[:space:]])[\"']?.*/\1/p" "$yml" | head -n 1 || true)"
+    [[ -z "$set" || "$set" == /* ]] || set="${yml%/*}/$set"
+  fi
+  if [[ -z "$set" ]]; then
+    set="$app/db/seeds/default"
+    [[ -f "$set/seed.yml" ]] ||
+      die "$(_app_name "$app") has no seed set: seeds: in ${yml:+$(anfs_display "$yml"), or }$(anfs_display "$set")"
+  fi
+  [[ -f "$set/seed.yml" ]] || die "no seed set at $(anfs_display "$set") (a directory with seed.yml)"
+  (cd "$set" && pwd -P)
+}
+
+# Whether pcm's authentik bind hook takes users (user=, cnfs-kgf1)
+_seed_authentik_users() {
+  local dir
+  command -v pcm >/dev/null 2>&1 || return 1
+  dir="$(pcm path authentik 2>/dev/null)" || return 1
+  grep -qE '^#[[:space:]]+user=' "$dir/bind" 2>/dev/null
+}
+
+# bin/rails partitia:seed[<set>] in app $1 (DATABASE_URL as the caller set it); its counts go to
+# stderr, the people who sign in get authentik users, or are listed as skipped
+_seed() {
+  local app="$1" set out line label email slug rc=0
+  local -a people=()
+  _app_bundles "$app" partitia-support ||
+    anfs_fail "$EX_UNAVAIL" "partitia-support is not in $(_app_name "$app")'s bundle (its partitia:seed loads the set)"
+  set="$(_seed_set "$app")"
+  out="$(_db_rails "$app" "partitia:seed[$set]" 2>&1)" ||
+    { echo "$out" | tail -n 15 >&2; die "partitia:seed failed in $(_app_name "$app")"; }
+  while IFS= read -r line; do
+    case "$line" in
+      partitia:seed:sign_in$'\t'*) IFS=$'\t' read -r _ label email <<< "$line"; people+=("$email") ;;
+      *": "*" created, "*) echo "  $line" >&2 ;;
+    esac
+  done <<< "$out"
+  anfs_item "$(anfs_display "$set")" seeded
+  [[ ${#people[@]} -gt 0 ]] || return 0
+  if _seed_authentik_users; then
+    slug="$(sed -nE 's/^module[[:space:]]+([A-Za-z0-9_]+).*/\1/p' "$app/config/application.rb" | head -n 1 |
+      sed -E 's/([a-z0-9])([A-Z])/\1-\2/g' | tr '[:upper:]_' '[:lower:]-')"
+    (IFS=,; pcm bind authentik --as "cnfs/$slug" "slug=$slug" "user=${people[*]}" >/dev/null) || rc=$?
+    [[ $rc -eq 0 ]] || die "pcm bind authentik (users) exited $rc"
+    anfs_item authentik "${#people[@]} users"
+  else
+    anfs_warn "authentik users skipped: pcm's authentik bind hook takes no users yet (cnfs-kgf1); who signs in: ${people[*]}"
+  fi
+}
+
+cmd_seed() {
+  local app
+  app="$(_app_target "${1:-}")"
+  if ${CLI_OPT[scratch]:-false}; then
+    _db_scratch "$app"
+    export DATABASE_URL="sqlite3:$DB_SCRATCH"
+  fi
+  _seed "$app"
 }
 
 cmd_db_migrate() {

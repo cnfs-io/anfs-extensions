@@ -1910,6 +1910,79 @@ EOF2
   "$CNFS" down
 }
 
+# db_app with partitia-support too and a seed set; bin/rails partitia:seed prints the loader's
+# counts, and SIGN_IN's people as partitia:seed:sign_in lines
+seed_app() {
+  db_app
+  printf '    partitia-dev (0.1.0)\n    partitia-support (0.1.0)\n' > "$HOME/web/Gemfile.lock"
+  cat > "$HOME/web/bin/rails" <<'EOF2'
+#!/usr/bin/env bash
+echo "$* RAILS_ENV=$RAILS_ENV DATABASE_URL=${DATABASE_URL:-}" >> "$CALLS"
+if [[ "$1" == partitia:seed* ]]; then
+  echo "booting noise"
+  echo "people: 2 created, 0 updated, 0 unchanged"
+  for p in ${SIGN_IN:-}; do printf 'partitia:seed:sign_in\t%s\t%s@example.com\n' "$p" "$p"; done
+fi
+EOF2
+  chmod +x "$HOME/web/bin/rails"
+  mkdir -p "$HOME/web/db/seeds/default" "$HOME/sets/lgat"
+  touch "$HOME/web/db/seeds/default/seed.yml" "$HOME/sets/lgat/seed.yml"
+}
+
+@test "seed loads the app's seed set: <name>.yml's seeds:, else db/seeds/default" {
+  seed_app
+  cd "$HOME/web"
+  run --separate-stderr "$CNFS" seed
+  [ "$status" -eq 0 ]
+  grep -qx "partitia:seed\[$HOME/web/db/seeds/default\] RAILS_ENV=development DATABASE_URL=" "$CALLS"
+  [[ "$stderr" == *"people: 2 created, 0 updated, 0 unchanged"* ]]
+  [[ "$stderr" != *"booting noise"* ]]
+  : > "$CALLS"
+  printf 'recipe: multi\nseeds: sets/lgat  # LGAT'"'"'s\n' > "$HOME/web.yml"
+  run --separate-stderr "$CNFS" seed
+  [ "$status" -eq 0 ]
+  grep -qx "partitia:seed\[$HOME/sets/lgat\] RAILS_ENV=development DATABASE_URL=" "$CALLS"
+  printf 'seeds: nowhere\n' > "$HOME/web.yml"
+  run --separate-stderr "$CNFS" seed
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"no seed set at ~/nowhere"* ]]
+}
+
+@test "seed: who signs in gets an authentik user when the bind hook takes users, else a note" {
+  seed_app
+  cd "$HOME/web"
+  mkdir -p "$HOME/authentik"
+  printf '#!/usr/bin/env bash\n#   slug  the app\n' > "$HOME/authentik/bind"
+  stub pcm <<'EOF2'
+case "$1" in
+  path) echo "$HOME/authentik" ;;
+  *) echo "pcm $*" >> "$CALLS" ;;
+esac
+EOF2
+  printf 'module Web\n  class Application\n  end\nend\n' > "$HOME/web/config/application.rb"
+  SIGN_IN="yann beth" run --separate-stderr "$CNFS" seed
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"authentik users skipped: pcm's authentik bind hook takes no users yet (cnfs-kgf1); who signs in: yann@example.com beth@example.com"* ]]
+  ! grep -q '^pcm' "$CALLS"
+  printf '#   user=  the users\n' >> "$HOME/authentik/bind"
+  SIGN_IN="yann beth" run --separate-stderr "$CNFS" seed
+  [ "$status" -eq 0 ]
+  grep -qx "pcm bind authentik --as cnfs/web slug=web user=yann@example.com,beth@example.com" "$CALLS"
+}
+
+@test "db reset --seed resets, then loads the seed set; seed needs partitia-support" {
+  seed_app
+  cd "$HOME/web"
+  run --separate-stderr "$CNFS" db reset --seed
+  [ "$status" -eq 0 ]
+  [ "$(sed -n 1p "$CALLS")" = "partitia:dev:reset RAILS_ENV=development DATABASE_URL=" ]
+  [ "$(sed -n 2p "$CALLS")" = "partitia:seed[$HOME/web/db/seeds/default] RAILS_ENV=development DATABASE_URL=" ]
+  printf '    partitia-dev (0.1.0)\n' > "$HOME/web/Gemfile.lock"
+  run "$CNFS" seed
+  [ "$status" -eq 69 ]
+  [[ "$output" == *"partitia-support is not in web's bundle"* ]]
+}
+
 @test "db needs partitia-dev in the bundle" {
   db_app
   : > "$HOME/web/Gemfile.lock"
