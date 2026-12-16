@@ -2708,4 +2708,14 @@ complete_template() {
   return 0
 }
 
-cli_dispatch "$@"
+# --color WHEN after the command, as --color=WHEN: cli.sh takes the spaced form only before it,
+# though every command's help lists it (anfs report r-20261216-3). What follows -- is left alone
+_cnfs_args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --) _cnfs_args+=("$@"); break ;;
+    --color) if [[ $# -ge 2 ]]; then _cnfs_args+=("--color=$2"); shift 2; else _cnfs_args+=("$1"); shift; fi ;;
+    *) _cnfs_args+=("$1"); shift ;;
+  esac
+done
+cli_dispatch ${_cnfs_args[@]+"${_cnfs_args[@]}"}

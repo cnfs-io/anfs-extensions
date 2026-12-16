@@ -1514,6 +1514,18 @@ EOF2
   fi
 }
 
+@test "test takes --color WHEN after the command, as its help lists it" {
+  gems_repo
+  cd "$HOME/repo"
+  run --separate-stderr "$CNFS" test one --color never
+  [ "$status" -eq 0 ]
+  [[ "$output" == "one"$'\t'"passed"* ]]
+  run --separate-stderr "$CNFS" test --color=never one
+  [ "$status" -eq 0 ]
+  run "$CNFS" test one --color sometimes
+  [ "$status" -eq 64 ]
+}
+
 @test "test takes gems from the repo, else the catalog by name; one that is neither is a usage error" {
   gems_repo
   mkdir -p "$HOME/src/appwork-crm/spec" "$HOME/gems"
