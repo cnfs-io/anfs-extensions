@@ -19,7 +19,7 @@ setup() {
   XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
   XDG_STATE_HOME="$HOME/.local/state" XDG_CACHE_HOME="$HOME/.cache"
   unset CNFS_APPS_HOME CNFS_BIND CNFS_HOST CNFS_PORT CNFS_CD_FILE ANFS_DEBUG ANFS_JSON
-  unset CNFS_RUBY CNFS_SECRETS_STORE CNFS_FNOX_PROVIDER CNFS_SMOKE_TIMEOUT CNFS_LOGIN_USER CNFS_LOGIN_PASSWORD PCM_CONFIG_HOME PCM_CONTAINERS_HOME
+  unset CNFS_RUBY CNFS_UP_TIMEOUT CNFS_SECRETS_STORE CNFS_FNOX_PROVIDER CNFS_SMOKE_TIMEOUT CNFS_LOGIN_USER CNFS_LOGIN_PASSWORD PCM_CONFIG_HOME PCM_CONTAINERS_HOME
   unset CNFS_CONFIG_HOME CNFS_DATA_HOME CNFS_STATE_HOME CNFS_CACHE_HOME
   export HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
   export ANFS_LOG=off ANFS_TABLE=tsv
@@ -449,7 +449,9 @@ EOF
   [ "$status" -eq 1 ]
   [[ "$output" == *"not in a Rails app or engine"* ]]
   cd "$HOME/app"
-  run "$CNFS" server port
+  run "$CNFS" server --port port
+  [ "$status" -eq 64 ]
+  run "$CNFS" server -p 3x
   [ "$status" -eq 64 ]
 }
 
@@ -1184,7 +1186,7 @@ EOF2
   UP_CODE=000 LOGIN="302 http://evil.example/authorize?state=sekrit" GT_COUNT=none TEMPO_EMPTY=1 \
     run --separate-stderr "$CNFS" smoke --timeout 0
   [ "$status" -eq 1 ]
-  [ "${lines[0]}" = "/up"$'\t'"fail"$'\t'"nothing at http://localhost:3000 (cnfs server; --url)" ]
+  [ "${lines[0]}" = "/up"$'\t'"fail"$'\t'"nothing at http://localhost:3000 (cnfs up; --url)" ]
   [ "${lines[1]}" = "/login-here/login"$'\t'"fail"$'\t'"302 to http://evil.example, not the issuer's host http://localhost:9000" ]
   [ "${lines[2]}" = "error"$'\t'"fail"$'\t'"no GlitchTip project partitia/shop (cnfs services)" ]
   [ "${lines[3]}" = "trace"$'\t'"fail"$'\t'"no trace for service.name shop in Tempo after 0s (pcm up telemetry)" ]
@@ -1339,7 +1341,7 @@ EOF2
   run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
   [[ "$output" != *"next:"* ]]
-  [[ "$stderr" == *"next: cnfs server"* ]]
+  [[ "$stderr" == *"next: cnfs up -d"* ]]
   run --separate-stderr "$CNFS" services --down
   [[ "$stderr" != *"next:"* ]]
   PCM_FAIL=glitchtip run --separate-stderr "$CNFS" services
@@ -1355,8 +1357,9 @@ EOF2
   echo "    partitia-iam (0.1.0)" > Gemfile.lock
   CNFS_PORT=4125 run "$CNFS" server 4125
   [ "${lines[-1]}" = "next: cnfs bootstrap" ]
+  # bootstrap finds the port up took: no --url
   run "$CNFS" server 4126
-  [[ "$output" == *"next: cnfs bootstrap --url http://localhost:4126"* ]]
+  [ "${lines[-1]}" = "next: cnfs bootstrap" ]
 
   # bootstrap: smoke, on stderr (stdout is ROOT=, LINK_TOKEN=, LOGIN_URL=)
   smoke_app
@@ -1463,5 +1466,112 @@ EOF
   run --separate-stderr "$CNFS" test one
   [ "$status" -eq 0 ]
   [ "$output" = "one"$'\t'"passed"$'\t'"no spec/"$'\t'"-" ]
+}
+
+
+# An app at $HOME/web whose bin/rails serves by sleeping (recording how it was run) and answers
+# bootstrap; curl answers 200 unless $CURL_CODE says otherwise
+web_app() {
+  mkdir -p "$HOME/web/config" "$HOME/web/bin"
+  touch "$HOME/web/config/application.rb"
+  cat > "$HOME/web/bin/rails" <<'EOF2'
+#!/usr/bin/env bash
+case "$1" in
+  server) echo "$* PIDFILE=${PIDFILE##*/}" >> "$CALLS"; [[ -z "${SERVER_DIES:-}" ]] || exit 3; exec sleep 30 ;;
+  partitia:iam:bootstrap) echo "bootstrap $*" >> "$CALLS"; echo ROOT=claimed ;;
+  *) echo "bin/rails $*" >> "$CALLS" ;;
+esac
+EOF2
+  chmod +x "$HOME/web/bin/rails"
+  stub curl <<'EOF2'
+printf '%s' "${CURL_CODE:-200}"
+EOF2
+  export CNFS_PORT=4310
+}
+
+@test "up -d serves in the background on a free port, waits, and ps, logs and down know it" {
+  web_app
+  cd "$HOME/web"
+  run --separate-stderr "$CNFS" up -d
+  [ "$status" -eq 0 ]
+  [ "$output" = "http://localhost:4310" ]
+  local i
+  for (( i = 0; i < 50; i++ )); do [ -s "$CALLS" ] && break; sleep 0.1; done
+  grep -q "^server -b 0.0.0.0 -p 4310 PIDFILE=web-[0-9]*.pid$" "$CALLS"
+  run "$CNFS" ps
+  echo "$output"
+  [[ "$output" == "web"$'\t'"running"$'\t'"4310"$'\t'*$'\t'"http://localhost:4310"$'\t'"~/web" ]]
+  local pid
+  pid="$(cut -f4 <<< "$output")"
+  kill -0 "$pid"
+  # Again: it says where it is, and starts nothing
+  run --separate-stderr "$CNFS" up -d
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"web is already up: http://localhost:4310"* ]]
+  [ "$(grep -c '^server' "$CALLS")" -eq 1 ]
+  # bootstrap uses the port up took
+  run --separate-stderr "$CNFS" bootstrap
+  grep -qx "bootstrap partitia:iam:bootstrap URL=http://localhost:4310" "$CALLS"
+  stub tail <<'EOF2'
+echo "tail $*" >> "$CALLS"
+EOF2
+  run "$CNFS" logs -f
+  grep -q "^tail -n 100 -F .*/cnfs/servers/web-[0-9]*.log$" "$CALLS"
+  # down stops its process group, and the record goes
+  cd "$HOME"
+  run --separate-stderr "$CNFS" down --all
+  [ "$status" -eq 0 ]
+  ! kill -0 "$pid" 2>/dev/null
+  run --separate-stderr "$CNFS" ps
+  [ -z "$output" ]
+  [[ "$stderr" == *"No server of cnfs's is up"* ]]
+}
+
+@test "up -d takes the next port past one its other server holds; a server that dies is said" {
+  web_app
+  cp -R "$HOME/web" "$HOME/two"
+  cd "$HOME/web"
+  run --separate-stderr "$CNFS" up -d
+  [ "$output" = "http://localhost:4310" ]
+  cd "$HOME/two"
+  run --separate-stderr "$CNFS" up -d
+  [ "$status" -eq 0 ]
+  [ "$output" = "http://localhost:4311" ]
+  run "$CNFS" down
+  [ "$status" -eq 0 ]
+  run "$CNFS" down
+  [[ "$output" == *"two is not up"* ]]
+  cd "$HOME/web"
+  "$CNFS" down
+  # It exits before it answers: the log's tail and exit 1
+  CURL_CODE=000 SERVER_DIES=1 run --separate-stderr "$CNFS" up -d
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"web exited before it answered"* ]]
+  run "$CNFS" ps
+  [[ "$output" == "web"$'\t'"exited"$'\t'* ]]
+}
+
+@test "up takes an engine by name (its dummy) or an app in CNFS_APPS_HOME, from anywhere" {
+  web_app
+  engine
+  cp "$HOME/web/bin/rails" "$HOME/eng/spec/dummy/bin-rails"
+  mkdir -p "$HOME/eng/spec/dummy/bin" && mv "$HOME/eng/spec/dummy/bin-rails" "$HOME/eng/spec/dummy/bin/rails"
+  touch "$HOME/eng/appwork-eng.gemspec"
+  mkdir -p "$HOME/gems" && ln -s "$HOME/eng" "$HOME/gems/appwork-eng"
+  export RUBY_LOCAL_GEMS_HOME="$HOME/gems" CNFS_APPS_HOME="$HOME/apps"
+  cd "$HOME"
+  run --separate-stderr "$CNFS" up -d eng
+  echo "$stderr"
+  [ "$status" -eq 0 ]
+  run "$CNFS" ps --columns=app,dir
+  [ "$output" = "eng"$'\t'"~/eng/spec/dummy" ]
+  "$CNFS" down eng
+  mv "$HOME/web" "$HOME/apps/web"
+  run --separate-stderr "$CNFS" up -d web
+  [ "$status" -eq 0 ]
+  "$CNFS" down web
+  run "$CNFS" up nope
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no app nope in ~/apps, nor an engine of that name"* ]]
 }
 

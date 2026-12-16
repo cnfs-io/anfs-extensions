@@ -45,6 +45,8 @@ anfs_tool_paths cnfs
 : "${CNFS_SECRETS_STORE:=local}"
 : "${CNFS_FNOX_PROVIDER:=}"
 : "${CNFS_SMOKE_TIMEOUT:=120}"
+: "${CNFS_UP_TIMEOUT:=90}"
+: "${CNFS_RUBY:=}"
 RAILS_TEMPLATES_HOME="$XDG_CONFIG_HOME/rails"
 
 EX_UNAVAIL=69
@@ -54,13 +56,13 @@ CLI_TOOL=cnfs
 # shellcheck disable=SC2034 # read by cli.sh
 CLI_DESCRIPTION="Rails apps and engines on Partitia: make, serve, sign in, check, CI"
 # shellcheck disable=SC2034 # read by cli.sh
-CLI_COMMON="new services server bootstrap smoke list"
+CLI_COMMON="new services up bootstrap smoke list"
 # The version is the package's (cli.sh reads package.yml, the file the push hook bumps)
 cli_package_version
 # The STATUS words of cnfs's lists, coloured on a terminal (table.sh): done is green, broken red,
 # a gap yellow, nothing to do dim
 # shellcheck disable=SC2034 # read by table.sh
-ANFS_TABLE_TONES="ok=32 created=32 passed=32 provisioned=32 configured=32 not_created=2
+ANFS_TABLE_TONES="ok=32 created=32 passed=32 running=32 exited=2 provisioned=32 configured=32 not_created=2
 deprovisioned=2 skip=2 warn=33 uncatalogued=33 unsupported=33 fail=31 failed=31 invalid=31
 mismatch=31 missing=31"
 
@@ -93,36 +95,46 @@ disagrees with the app's config. More: cnfs help services." \
   --table "SERVICE:service STATUS:status DETAIL:detail" \
   --example "cnfs services shop" \
   --example "cnfs services --down  # unbind the app you are in"
-cli_cmd server "Run the app, or an engine's dummy, on the first free port
+_target=(--arg "[target]: An app in CNFS_APPS_HOME, or an engine (its dummy); default: the one you are in")
+cli_cmd up "Serve an app, or an engine's dummy, on a free port
 
-The app you are in (in an engine: its dummy), bound to CNFS_BIND, on [port] or the first free
-port from CNFS_PORT up; through bin/dev when there is one, else rails server; under fnox exec
-when the app has a fnox.toml. It prints the address the browser uses,
-http://CNFS_HOST:<port>." \
-  --alias s --arg "[port]: The port (default: the first free one from CNFS_PORT)" \
-  --example "cnfs server" \
-  --example "cnfs s 4000"
+The target on --port or the first free port from CNFS_PORT up (skipping busy ones), bound to
+CNFS_BIND, under the gem's CI Ruby with gem-local's RUBYLIB unset (as cnfs test), and under
+fnox exec when the app has a fnox.toml. bin/dev when its Procfile.dev takes \$PORT, else rails
+server (after tailwindcss:build when the app bundles tailwindcss-rails). Its pid file is cnfs's,
+never tmp/pids/server.pid. -d runs it in the background, in its own process group, and waits
+until it answers HTTP (CNFS_UP_TIMEOUT). cnfs ps lists it, cnfs logs shows its output, cnfs
+down stops it; bootstrap and smoke use the port it took. It prints the address the browser
+uses, http://CNFS_HOST:<port>." \
+  --alias server --alias s \
+  --opt "-d --detach: In the background; wait until it answers, print its URL" \
+  --opt "-p --port PORT: This port (default: the first free one from CNFS_PORT)" \
+  "${_target[@]}" \
+  --example "cnfs up  # the app you are in, or the engine's dummy" \
+  --example "cnfs up -d crm  # crm's dummy, in the background" \
+  --example "cnfs up -p 4000"
 cli_cmd bootstrap "The first sign-in: a one-time URL that claims root
 
-Runs bin/rails partitia:iam:bootstrap with the app's address (URL=http://CNFS_HOST:CNFS_PORT,
-a tenant's subdomain with --tenant). It prints ROOT= (claimed or unclaimed), and while root is
-unclaimed LINK_TOKEN= and LOGIN_URL=: sign in there once to claim root (a secret: single use).
+Runs bin/rails partitia:iam:bootstrap with the app's address (URL=http://CNFS_HOST:<port>, the
+port cnfs up took, else CNFS_PORT; a tenant's subdomain with --tenant). It prints ROOT=
+(claimed or unclaimed), and while root is unclaimed LINK_TOKEN= and LOGIN_URL=: sign in there
+once to claim root (a secret: single use).
 The app is [app] in CNFS_APPS_HOME, else the one you are in. Tenants: cnfs help tenants." \
   --opt "--tenant SUBDOMAIN: A multi-tenant app's tenant (platform: the platform database)" \
-  --opt "--url URL: The app's base URL the browser uses (default http://CNFS_HOST:CNFS_PORT, the tenant's subdomain on it)" \
+  --opt "--url URL: The app's base URL the browser uses (default http://CNFS_HOST:<port cnfs up took>, the tenant's subdomain on it)" \
   "${_app[@]}" \
   --example "cnfs bootstrap" \
   --example "cnfs bootstrap --tenant acme  # at http://acme.localhost:3000" \
-  --example "cnfs bootstrap --url http://localhost:3001  # server took 3001"
+  --example "cnfs bootstrap --url http://192.168.1.5:3001"
 cli_cmd smoke "Check the served app: /up, sign-in, errors, traces
 
-The D6 acceptance, cheap, against the app as served (after cnfs services, while cnfs server
+The D6 acceptance, cheap, against the app as served (after cnfs services, while cnfs up
 runs): /up answers, /auth/login redirects to the IdP, a forced error lands in GlitchTip, a
 trace in Tempo. One row each: CHECK STATUS DETAIL. --login also signs in through Authentik,
 headless, as its bootstrap admin, to the app's /me (claiming an unclaimed root with its
 bootstrap link token). The app is [app] in CNFS_APPS_HOME, else the one you are in. Exit 1 if
 any fail." \
-  --opt "--url URL: The app's base URL (default http://CNFS_HOST:CNFS_PORT)" \
+  --opt "--url URL: The app's base URL (default http://CNFS_HOST:<port cnfs up took>)" \
   --opt "--timeout SECONDS: How long to wait for GlitchTip and Tempo (default CNFS_SMOKE_TIMEOUT)" \
   --opt "--login: Also sign in through Authentik, headless, as its bootstrap admin, to /me" \
   --opt "--host HOST: Where the redirect is checked and --login signs in (a tenant's)" \
@@ -130,7 +142,30 @@ any fail." \
   --table "CHECK:check STATUS:status DETAIL:detail" \
   --example "cnfs smoke --login" \
   --example "cnfs smoke --login --host acme.localhost  # a tenant of a multi-tenant app" \
-  --example "cnfs smoke --status=^ok  # only what did not pass"
+
+cli_section "Servers cnfs up started"
+cli_cmd down "Stop what cnfs up started: its whole process group
+
+By the pid cnfs up recorded: TERM to its process group (rails server, or bin/dev's foreman
+and its watchers), KILL after 10 s. Nothing else is touched. Not up is not an error." \
+  --alias stop \
+  --opt "-a --all: Every server cnfs up started" \
+  "${_target[@]}" \
+  --example "cnfs down crm" \
+  --example "cnfs down --all"
+cli_cmd ps "The servers cnfs up started: where, on which port
+
+APP STATUS PORT PID URL DIR: STATUS running, or exited (it stopped without cnfs down; cnfs up
+again replaces it). --json adds log and started." \
+  --table "APP:app STATUS:status PORT:port PID:pid URL:url DIR:dir :log :started" \
+  --example "cnfs ps" \
+  --example "cnfs ps --status=running --columns=app,url"
+cli_cmd logs "Show a server's output: what cnfs up -d started" \
+  --opt "-f --follow: Follow it (tail -F)" \
+  --opt "-n --lines N: How many lines (default 100)" \
+  "${_target[@]}" \
+  --example "cnfs logs crm" \
+  --example "cnfs logs -f"
 
 cli_section Apps
 cli_cmd list "Apps in CNFS_APPS_HOME, and the recipes not made yet
@@ -270,10 +305,11 @@ An app's life is five commands, in order (each one's --help has more):
    Binds the services its engines declare (authentik, glitchtip,
    telemetry) through pcm, and stores their settings and secrets for the
    app. Needs pcm. A row per service: SERVICE STATUS DETAIL.
-3. cnfs server
-   In the app: serves it on the first free port from CNFS_PORT (3000), and
-   prints its address, http://localhost:3000. It runs until you stop it:
-   the next steps go in another shell.
+3. cnfs up -d
+   In the app: serves it in the background on the first free port from
+   CNFS_PORT (3000), waits until it answers and prints its address,
+   http://localhost:3000. cnfs ps lists it, cnfs logs shows its output,
+   cnfs down stops it; without -d it runs here until you stop it.
 4. cnfs bootstrap
    The first sign-in: prints ROOT=unclaimed and a LOGIN_URL= to sign in at
    once, which makes you root. A secret: single use.
@@ -282,9 +318,9 @@ An app's life is five commands, in order (each one's --help has more):
    GlitchTip, a trace in Tempo. A row per check: CHECK STATUS DETAIL.
    --login signs in too, headless.
 
-new, services, bootstrap and server (in an app with partitia-iam) end
-with the next step: next: .... Then cnfs log follows the log, cnfs list
-shows your apps, cnfs cd shop goes back to one.
+new, services, bootstrap and up (in an app with partitia-iam) end with
+the next step: next: .... bootstrap and smoke find the port up took.
+cnfs list shows your apps.
 TOPIC
 }
 
@@ -330,7 +366,7 @@ Secrets never reach the screen; they go to CNFS_SECRETS_STORE:
   local  config/partitia_<engine>.local.yml in the app (development only;
          /config/*.local.yml is added to its .gitignore)
   fnox   fnox set, in the app's fnox.toml, as PARTITIA_<ENGINE>_<KEY>
-         (CNFS_FNOX_PROVIDER picks the provider); cnfs server then runs
+         (CNFS_FNOX_PROVIDER picks the provider); cnfs up then runs
          under fnox exec
 
 CNFS_HOST is the host the browser reaches the app and Authentik on: not
@@ -367,7 +403,8 @@ topic_engines() {
 An engine is a gem: cnfs engine new <name> makes a mountable Rails engine
 with the templates, and its dummy app in spec/dummy, which is how it runs
 and is tested on its own. The dummy is an app to cnfs: in the engine,
-cnfs server, log, services and smoke act on it.
+cnfs up, down, logs, services and smoke act on it (cnfs up crm: crm's,
+from anywhere).
 
 cnfs path (and cnfs cd) goes between the two: from the dummy to the engine's
 root, from anywhere else in the engine to its dummy.
@@ -405,7 +442,7 @@ from.
                       browser on another machine): services registers
                       the callback and issuer on it, server, smoke and
                       bootstrap use it
-  CNFS_PORT           The first port the server tries (default 3000);
+  CNFS_PORT           The first port cnfs up tries (default 3000);
                       services registers
                       http://CNFS_HOST:<it>/<cognito mount>/callback, and
                       with tenanted on localhost
@@ -419,8 +456,11 @@ from.
   CNFS_LOGIN_USER     Who smoke --login signs in as (default akadmin)
   CNFS_LOGIN_PASSWORD Its password (default: authentik's bootstrap one,
                       AUTHENTIK_BOOTSTRAP_PASSWORD, read through pcm exec)
+  CNFS_UP_TIMEOUT     Seconds cnfs up -d waits for the app to answer (90)
+  CNFS_RUBY           The Ruby test, lint and up run a gem under (default:
+                      its repo's CI one, ci.yml's RUBY_VERSION)
 
-cnfs server runs under fnox exec when the app has a fnox.toml. Through the
+cnfs up runs under fnox exec when the app has a fnox.toml. Through the
 shell function (~/.config/sh/20-tools/cnfs.sh), cnfs cd changes dir, and
 cnfs new and cnfs engine new leave you in what they made.
 TOPIC
@@ -606,51 +646,292 @@ cmd_list() {
   [[ -n "$rows" ]] || anfs_json_on || warn "no apps or recipes in $(anfs_display "$home")"
 }
 
-cmd_server() {
-  local port="${1:-}" app
-  app="$(_in_app)"
+# --- up, down, ps, logs: servers cnfs started -----------------------------------------------------
+# Each server cnfs up starts is a record in CNFS_STATE_HOME/servers/<key> (KEY=value lines: dir,
+# name, pid, pgid, port, log, started), its output <key>.log and rails's pid file <key>.pid beside
+# it. <key> is the app's name and a checksum of its dir, so two checkouts of one engine differ.
 
-  if [[ -z "$port" ]]; then
-    port="$CNFS_PORT"
-    while ! _port_free "$port"; do
-      anfs_info "Port $port is busy"
-      port=$((port + 1))
-    done
+_servers_dir() {
+  mkdir -p "$CNFS_STATE_HOME/servers"
+  echo "$CNFS_STATE_HOME/servers"
+}
+
+# An app dir's display name: an engine's dummy is the engine's
+_app_name() {
+  case "$1" in
+    */spec/dummy | */test/dummy) local e="${1%/*/dummy}"; echo "${e##*/}" ;;
+    *) echo "${1##*/}" ;;
+  esac
+}
+
+_server_key() {
+  local sum
+  sum="$(printf '%s' "$1" | cksum | cut -d' ' -f1)"
+  echo "$(_app_name "$1")-$sum"
+}
+
+# A record's field: _server_get <file> <key>
+_server_get() {
+  sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1
+}
+
+# Candidate for the anfs stdlib (with _port_free): a process is alive
+_pid_alive() {
+  [[ "$1" =~ ^[0-9]+$ ]] && kill -0 "$1" 2>/dev/null
+}
+
+# The record of the server for app dir $1 (its path), when there is one
+_server_record() {
+  local f
+  f="$(_servers_dir)/$(_server_key "$1")"
+  [[ -f "$f" ]] && echo "$f"
+}
+
+# The port the server for app dir $1 runs on, when one runs
+_served_port() {
+  local f pid
+  f="$(_server_record "$1")" || return 1
+  pid="$(_server_get "$f" pid)"
+  _pid_alive "$pid" || return 1
+  _server_get "$f" port
+}
+
+# Every port a running cnfs server holds, one a line
+_served_ports() {
+  local f
+  for f in "$(_servers_dir)"/*; do
+    [[ -f "$f" && "$f" != *.log && "$f" != *.pid ]] || continue
+    _pid_alive "$(_server_get "$f" pid)" && _server_get "$f" port
+  done
+  return 0
+}
+
+# The engine dir a name stands for: a gem dir of the repo you are in, else the catalog's
+_engine_dir() {
+  local name="$1" root n dir
+  if root="$(git rev-parse --show-toplevel 2>/dev/null)" && compgen -G "$root/$name/*.gemspec" >/dev/null; then
+    echo "$root/$name"
+    return 0
   fi
-  [[ "$port" =~ ^[0-9]+$ ]] || anfs_fail "$CLI_EX_USAGE" "not a port: $port"
+  while read -r n dir; do
+    [[ "$n" == "$name" || "${n#*-}" == "$name" ]] && { echo "$dir"; return 0; }
+  done < <(_catalog_links)
+  return 1
+}
 
-  cd "$app"
-  # The app's secrets (cnfs services with CNFS_SECRETS_STORE=fnox) are in its fnox.toml
-  local -a under=()
-  if [[ -f fnox.toml ]]; then
+# An app by target: an app in CNFS_APPS_HOME, else an engine by name (its dummy), else the app
+# you are in
+_app_target() {
+  [[ $# -gt 0 && -n "$1" ]] || { _in_app; return; }
+  local dir d
+  [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || anfs_fail "$CLI_EX_USAGE" "not a target: $1"
+  dir="$(_apps_home)/$1"
+  if [[ -f "$dir/config/application.rb" ]]; then echo "$dir"; return 0; fi
+  if dir="$(_engine_dir "$1")"; then
+    for d in spec/dummy test/dummy; do
+      [[ -f "$dir/$d/config/application.rb" ]] && { echo "$dir/$d"; return 0; }
+    done
+    die "engine $1 ($(anfs_display "$dir")) has no spec/dummy or test/dummy"
+  fi
+  die "no app $1 in $(anfs_display "$(_apps_home)"), nor an engine of that name (cnfs ls)"
+}
+
+# The command that serves app $1 on port $2, into SERVER_CMD: bin/dev when its Procfile.dev
+# takes $PORT (a web line with a fixed -p would serve on that port instead), else rails server
+_server_cmd() {
+  local app="$1" port="$2" proc="$1/Procfile.dev"
+  if [[ -x "$app/bin/dev" ]] && { [[ ! -f "$proc" ]] || grep -E '^web:' "$proc" | grep -q 'PORT'; }; then
+    # rails server reads BINDING, so it holds through foreman and Procfile.dev
+    SERVER_CMD=(env "BINDING=$CNFS_BIND" "PORT=$port" bin/dev)
+  elif [[ -x "$app/bin/rails" ]]; then
+    SERVER_CMD=(bin/rails server -b "$CNFS_BIND" -p "$port")
+  else
+    _need_rails
+    SERVER_CMD=(rails server -b "$CNFS_BIND" -p "$port")
+  fi
+}
+
+# The app bundles a gem (an engine's dummy: in the engine's Gemfile.lock)
+_app_bundles() {
+  local app="$1" lock=/dev/null
+  case "$app" in */spec/dummy | */test/dummy) lock="${app%/*/dummy}/Gemfile.lock" ;; esac
+  grep -qs "^    $2 (" "$app/Gemfile.lock" "$lock"
+}
+
+# What a process runs under in app $1: its Ruby (as cnfs test: gem-local's RUBYLIB unset),
+# fnox exec when it keeps its secrets there. Into UNDER.
+_app_under() {
+  local app="$1" v
+  UNDER=(env -u RUBYLIB)
+  v="$(_gem_ruby "$app")"
+  [[ -z "$v" ]] || ! command -v mise >/dev/null 2>&1 || UNDER+=(mise exec "ruby@$v" --)
+  if [[ -f "$app/fnox.toml" ]]; then
     if command -v fnox >/dev/null 2>&1; then
-      under=(fnox exec --)
+      UNDER+=(fnox exec --)
     else
       warn "fnox.toml is here but fnox is not installed: running without its secrets"
     fi
   fi
-  anfs_info "$(anfs_display "$app") on http://$CNFS_HOST:$port (bound to $CNFS_BIND)"
-  _server_next "$app" "$port"
-  if [[ -x bin/dev ]]; then
-    # rails server reads BINDING, so it holds through foreman and Procfile.dev
-    BINDING="$CNFS_BIND" PORT="$port" exec "${under[@]}" bin/dev
-  fi
-  _need_rails
-  if [[ -x bin/rails ]]; then
-    exec "${under[@]}" bin/rails server -b "$CNFS_BIND" -p "$port"
-  fi
-  exec "${under[@]}" rails server -b "$CNFS_BIND" -p "$port"
 }
 
-# next: after server, for an app with partitia-iam (an engine's dummy: in the engine's
-# Gemfile.lock): bootstrap, on the port it is served on
-_server_next() {
-  local app="$1" port="$2" lock=Gemfile.lock
-  case "$app" in */spec/dummy | */test/dummy) lock="${app%/*/dummy}/Gemfile.lock" ;; esac
-  grep -qs 'partitia-iam' "$app/Gemfile.lock" "$lock" || return 0
-  if [[ "$port" == "$CNFS_PORT" ]]; then anfs_next "cnfs bootstrap"
-  else anfs_next "cnfs bootstrap --url http://$CNFS_HOST:$port"
+# The first port from CNFS_PORT that nothing listens on and no cnfs server holds
+_free_port() {
+  local port="$CNFS_PORT" held
+  held=" $(_served_ports | paste -sd' ' -) "
+  while [[ "$held" == *" $port "* ]] || ! _port_free "$port"; do
+    anfs_info "Port $port is busy" >&2
+    port=$((port + 1))
+  done
+  echo "$port"
+}
+
+# Wait until something answers HTTP on the port, while pid $2 lives; within CNFS_UP_TIMEOUT
+_wait_up() {
+  local port="$1" pid="$2" host="$CNFS_BIND" code deadline
+  [[ "$host" != 0.0.0.0 && "$host" != "::" ]] || host=127.0.0.1
+  deadline=$(( $(date +%s) + ${CNFS_UP_TIMEOUT:-90} ))
+  while :; do
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://$host:$port/" 2>/dev/null || true)"
+    [[ -z "$code" || "$code" == 000 ]] || return 0
+    _pid_alive "$pid" || return 1
+    [[ $(date +%s) -lt $deadline ]] || return 2
+    sleep 1
+  done
+}
+
+cmd_up() {
+  local app port="${CLI_OPT[port]:-}" target="${1:-}" f pid log key dir
+  # server's old form: a port where the target is
+  if [[ -z "$port" && "$target" =~ ^[0-9]+$ ]]; then port="$target" target=""; fi
+  [[ -z "$port" || "$port" =~ ^[0-9]+$ ]] || anfs_fail "$CLI_EX_USAGE" "not a port: $port"
+  app="$(_app_target "$target")"
+  dir="$(_servers_dir)"
+  key="$(_server_key "$app")"
+  f="$dir/$key" log="$dir/$key.log"
+
+  # Already up: say where (the same app twice would fight over its database and pid file)
+  if [[ -f "$f" ]] && pid="$(_server_get "$f" pid)" && _pid_alive "$pid"; then
+    anfs_info "$(_app_name "$app") is already up: http://$CNFS_HOST:$(_server_get "$f" port) (pid $pid; cnfs down $(_app_name "$app"))" >&2
+    echo "http://$CNFS_HOST:$(_server_get "$f" port)"
+    return 0
   fi
+  if [[ -z "$port" ]]; then
+    port="$(_free_port)"
+  elif ! _port_free "$port"; then
+    die "port $port is busy"
+  fi
+
+  cd "$app"
+  _server_cmd "$app" "$port"
+  _app_under "$app"
+  anfs_info "$(anfs_display "$app") on http://$CNFS_HOST:$port (bound to $CNFS_BIND)" >&2
+  : > "$log"
+  # Tailwind's CSS, which bin/dev's watcher would build
+  if [[ "${SERVER_CMD[*]}" != *bin/dev* ]] && _app_bundles "$app" tailwindcss-rails; then
+    "${UNDER[@]}" "${SERVER_CMD[0]}" tailwindcss:build >> "$log" 2>&1 < /dev/null ||
+      warn "tailwindcss:build failed ($(anfs_display "$log"))"
+  fi
+
+  if ! ${CLI_OPT[detach]:-false}; then
+    # In the foreground: exec keeps this pid, so the record holds it
+    printf 'dir=%s\nname=%s\npid=%s\npgid=\nport=%s\nlog=\nstarted=%s\n' \
+      "$app" "$(_app_name "$app")" "$$" "$port" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$f"
+    _server_next "$app"
+    PIDFILE="$dir/$key.pid" exec "${UNDER[@]}" "${SERVER_CMD[@]}"
+  fi
+
+  # In the background, its own process group (job control), so down stops all of it
+  set -m
+  PIDFILE="$dir/$key.pid" nohup "${UNDER[@]}" "${SERVER_CMD[@]}" >> "$log" 2>&1 < /dev/null &
+  pid=$!
+  set +m
+  printf 'dir=%s\nname=%s\npid=%s\npgid=%s\nport=%s\nlog=%s\nstarted=%s\n' \
+    "$app" "$(_app_name "$app")" "$pid" "$pid" "$port" "$log" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$f"
+  local rc=0
+  _wait_up "$port" "$pid" || rc=$?
+  case $rc in
+    0) ;;
+    1) tail -n 15 "$log" >&2 || true
+       die "$(_app_name "$app") exited before it answered ($(anfs_display "$log"))" ;;
+    *) _server_stop "$f"
+       die "$(_app_name "$app") did not answer on port $port within ${CNFS_UP_TIMEOUT:-90}s; stopped ($(anfs_display "$log"))" ;;
+  esac
+  echo "http://$CNFS_HOST:$port"
+  _server_next "$app"
+}
+
+# next: after up, for an app with partitia-iam: bootstrap (which finds the port)
+_server_next() {
+  _app_bundles "$1" partitia-iam || return 0
+  anfs_next --err "cnfs bootstrap"
+}
+
+# Stop a record's server: TERM to its process group (else its pid), KILL after 10 s; then the
+# record goes
+_server_stop() {
+  local f="$1" pid pgid i
+  pid="$(_server_get "$f" pid)" pgid="$(_server_get "$f" pgid)"
+  if _pid_alive "$pid"; then
+    if [[ -n "$pgid" ]]; then kill -TERM -- "-$pgid" 2>/dev/null || true
+    else kill -TERM "$pid" 2>/dev/null || true; fi
+    for (( i = 0; i < 20; i++ )); do
+      if [[ -n "$pgid" ]]; then kill -0 -- "-$pgid" 2>/dev/null || break
+      else _pid_alive "$pid" || break; fi
+      sleep 0.5
+    done
+    if [[ -n "$pgid" ]]; then kill -KILL -- "-$pgid" 2>/dev/null || true
+    elif _pid_alive "$pid"; then kill -KILL "$pid" 2>/dev/null || true; fi
+  fi
+  rm -f "$f" "$f.pid"
+}
+
+cmd_down() {
+  local f app name n=0
+  if ${CLI_OPT[all]:-false}; then
+    [[ $# -eq 0 ]] || anfs_fail "$CLI_EX_USAGE" "--all or a target: pick one"
+    for f in "$(_servers_dir)"/*; do
+      [[ -f "$f" && "$f" != *.log && "$f" != *.pid ]] || continue
+      name="$(_server_get "$f" name)"
+      _server_stop "$f"
+      anfs_item "$name" stopped
+      n=$((n + 1))
+    done
+    [[ $n -gt 0 ]] || anfs_info "No server of cnfs's is up"
+    return 0
+  fi
+  app="$(_app_target "${1:-}")"
+  name="$(_app_name "$app")"
+  if f="$(_server_record "$app")"; then
+    _server_stop "$f"
+    anfs_item "$name" stopped
+  else
+    anfs_info "$name is not up (cnfs ps)"
+  fi
+}
+
+cmd_ps() {
+  local f pid st rows=""
+  for f in "$(_servers_dir)"/*; do
+    [[ -f "$f" && "$f" != *.log && "$f" != *.pid ]] || continue
+    pid="$(_server_get "$f" pid)"
+    if _pid_alive "$pid"; then st=running; else st=exited; fi
+    rows+="$(anfs_row "$(_server_get "$f" name)" "$st" "$(_server_get "$f" port)" "$pid" \
+      "http://$CNFS_HOST:$(_server_get "$f" port)" "$(_server_get "$f" dir)" "$(_server_get "$f" log)" \
+      "$(_server_get "$f" started)")"$'\n'
+  done
+  printf '%s' "$rows" | anfs_table
+  [[ -n "$rows" ]] || anfs_json_on || anfs_info "No server of cnfs's is up (cnfs up -d)" >&2
+}
+
+cmd_logs() {
+  local app f log n="${CLI_OPT[lines]:-100}"
+  [[ "$n" =~ ^[0-9]+$ ]] || anfs_fail "$CLI_EX_USAGE" "not a number of lines: $n"
+  app="$(_app_target "${1:-}")"
+  f="$(_server_record "$app")" || die "$(_app_name "$app") was not started by cnfs up (cnfs ps)"
+  log="$(_server_get "$f" log)"
+  [[ -n "$log" && -f "$log" ]] || die "$(_app_name "$app") runs in the foreground: its output is in its terminal"
+  if ${CLI_OPT[follow]:-false}; then exec tail -n "$n" -F "$log"; fi
+  exec tail -n "$n" "$log"
 }
 
 cmd_log() {
@@ -1421,16 +1702,9 @@ _gitignore_local() {
     echo "$line"; } >> "$gi"
 }
 
-# An app by name in CNFS_APPS_HOME, else the one we are in
+# An app by target (_app_target): in CNFS_APPS_HOME, an engine's dummy, else the one we are in
 _app_arg() {
-  if [[ $# -gt 0 && -n "$1" ]]; then
-    local dir
-    dir="$(_apps_home)/$1"
-    [[ -f "$dir/config/application.rb" ]] || die "no app $1 in $(anfs_display "$(_apps_home)")"
-    echo "$dir"
-  else
-    _in_app
-  fi
+  _app_target "$@"
 }
 
 cmd_services() {
@@ -1480,9 +1754,7 @@ cmd_services() {
   [[ $SVC_FAILED -eq 0 ]] || exit 1
   # On stderr: stdout is the table
   if ! $SVC_DOWN; then
-    if [[ -n "${1:-}" ]]; then anfs_next --err "cnfs cd $1 && cnfs server"
-    else anfs_next --err "cnfs server"
-    fi
+    anfs_next --err "cnfs up -d${1:+ $1}"
   fi
 }
 
@@ -1689,11 +1961,14 @@ _smoke_login() {
 cmd_smoke() {
   command -v pcm >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "pcm is not installed (ppm install pcm)"
   command -v curl >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "curl is not installed"
-  local url="${CLI_OPT[url]:-http://$CNFS_HOST:$CNFS_PORT}" timeout="${CLI_OPT[timeout]:-$CNFS_SMOKE_TIMEOUT}"
-  url="${url%/}"
-  [[ "$url" =~ ^https?://[^/]+$ ]] || anfs_fail "$CLI_EX_USAGE" "not a base URL: $url (http://host:port)"
+  local url="${CLI_OPT[url]:-}" timeout="${CLI_OPT[timeout]:-$CNFS_SMOKE_TIMEOUT}" port
+  [[ -z "$url" || "${url%/}" =~ ^https?://[^/]+$ ]] || anfs_fail "$CLI_EX_USAGE" "not a base URL: $url (http://host:port)"
   [[ "$timeout" =~ ^[0-9]+$ ]] || anfs_fail "$CLI_EX_USAGE" "not a number of seconds: $timeout"
   SVC_APP="$(_app_arg "${1:-}")"
+  # The port cnfs up took for it, else CNFS_PORT
+  port="$(_served_port "$SVC_APP")" || port="$CNFS_PORT"
+  [[ -n "$url" ]] || url="http://$CNFS_HOST:$port"
+  url="${url%/}"
   cd "$SVC_APP"
   _need_rails
 
@@ -1716,7 +1991,7 @@ cmd_smoke() {
   local code
   code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$url/up" || true)"
   if [[ "$code" == 200 ]]; then _smoke_row /up ok "200 from $url"
-  elif [[ "$code" == 000 ]]; then _smoke_row /up fail "nothing at $url (cnfs server; --url)"
+  elif [[ "$code" == 000 ]]; then _smoke_row /up fail "nothing at $url (cnfs up; --url)"
   else _smoke_row /up fail "$code from $url/up, not 200"; fi
 
   # The sign-in redirect: to the issuer's host, never printing the URL (it carries state and PKCE).
@@ -1806,13 +2081,18 @@ cmd_smoke() {
 cmd_bootstrap() {
   local tenant="${CLI_OPT[tenant]:-}" url="${CLI_OPT[url]:-}"
   [[ -z "$tenant" || "$tenant" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || anfs_fail "$CLI_EX_USAGE" "not a subdomain: $tenant"
+  [[ -z "$url" || "${url%/}" =~ ^https?://[^/]+$ ]] || anfs_fail "$CLI_EX_USAGE" "not a base URL: $url (http://host:port)"
+  SVC_APP="$(_app_arg "${1:-}")"
+  # The port cnfs up took for it, else CNFS_PORT
+  local port
+  port="$(_served_port "$SVC_APP")" || port="$CNFS_PORT"
   if [[ -z "$url" ]]; then
-    url="http://$CNFS_HOST:$CNFS_PORT"
+    url="http://$CNFS_HOST:$port"
     if [[ -n "$tenant" && "$tenant" != platform ]]; then
       # A tenant is a subdomain: *.localhost resolves by itself, an IP has none
       [[ ! "$CNFS_HOST" =~ ^[0-9.]+$ ]] ||
         anfs_fail "$CLI_EX_USAGE" "a tenant's address is a subdomain, and $CNFS_HOST is an IP: multi-tenant over an IP needs wildcard DNS (not supported yet); --url gives the address"
-      url="http://$tenant.$CNFS_HOST:$CNFS_PORT"
+      url="http://$tenant.$CNFS_HOST:$port"
     fi
   fi
   url="${url%/}"
@@ -1820,7 +2100,6 @@ cmd_bootstrap() {
   # The platform database has no address of its own (the apex is no sign-in): no LOGIN_URL
   # unless --url names one
   [[ "$tenant" != platform || -n "${CLI_OPT[url]:-}" ]] || url=""
-  SVC_APP="$(_app_arg "${1:-}")"
   cd "$SVC_APP"
   _need_rails
   # Its stdout is the point (ROOT=, LINK_TOKEN=, LOGIN_URL=); its stderr says what to do, and
