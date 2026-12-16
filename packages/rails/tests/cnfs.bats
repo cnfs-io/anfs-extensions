@@ -19,7 +19,7 @@ setup() {
   XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
   XDG_STATE_HOME="$HOME/.local/state" XDG_CACHE_HOME="$HOME/.cache"
   unset CNFS_APPS_HOME CNFS_BIND CNFS_HOST CNFS_PORT CNFS_CD_FILE ANFS_DEBUG ANFS_JSON
-  unset RUBY_LOCAL_GEMS_HOME CNFS_RUBY CNFS_UP_TIMEOUT CNFS_SECRETS_STORE CNFS_FNOX_PROVIDER CNFS_SMOKE_TIMEOUT CNFS_LOGIN_USER CNFS_LOGIN_PASSWORD PCM_CONFIG_HOME PCM_CONTAINERS_HOME
+  unset RUBY_LOCAL_GEMS_HOME CNFS_SHOWCASE CNFS_RUBY CNFS_UP_TIMEOUT CNFS_SECRETS_STORE CNFS_FNOX_PROVIDER CNFS_SMOKE_TIMEOUT CNFS_LOGIN_USER CNFS_LOGIN_PASSWORD PCM_CONFIG_HOME PCM_CONTAINERS_HOME
   unset CNFS_CONFIG_HOME CNFS_DATA_HOME CNFS_STATE_HOME CNFS_CACHE_HOME
   export HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
   export ANFS_LOG=off ANFS_TABLE=tsv
@@ -1804,4 +1804,67 @@ EOF2
   [[ "$output" == *"shop"$'\t'"ok"$'\t'"SQLite"* ]]
   [[ "$output" == *"shop"$'\t'"ok"$'\t'"recipe"$'\t'"multi"* ]]
   [[ "$output" == *"shop"$'\t'"fail"$'\t'"nested git"* ]]
+}
+
+# A recipes repo at $HOME/tb (recipes/single.yml, its app committed, its own code listed in
+# single.keep), and a showcase beside it; rails new makes the app again, recording its options
+recipes_repo() {
+  mkdir -p "$HOME/tb/recipes" "$HOME/tb/single/config" "$HOME/tb/single/lib/own" "$HOME/showcase"
+  echo "templates: {}" > "$HOME/tb/recipes/single.yml"
+  echo "puts :seed" > "$HOME/tb/recipes/single-seeds.rb"
+  printf 'lib/own  # the app'"'"'s own code\n' > "$HOME/tb/recipes/single.keep"
+  touch "$HOME/tb/single/config/application.rb"
+  echo old > "$HOME/tb/single/config/routes.rb"
+  echo mine > "$HOME/tb/single/lib/own/thing.rb"
+  git -C "$HOME/tb" init -q
+  git -C "$HOME/tb" -c user.email=t@t -c user.name=t add -A
+  git -C "$HOME/tb" -c user.email=t@t -c user.name=t commit -qm init
+  stub rails <<'EOF2'
+echo "rails $*${CNFS_RECIPE:+ (recipe ${CNFS_RECIPE##*/})}" >> "$CALLS"
+if [[ "$1" == new ]]; then
+  mkdir -p "$2/config" && touch "$2/config/application.rb" && echo new > "$2/config/routes.rb"
+  [[ " $* " == *" --skip-git "* ]] || mkdir -p "$2/.git"
+fi
+EOF2
+}
+
+@test "regen makes an app again from its recipe, keeps what .keep lists, no nested git, shows the diff" {
+  recipes_repo
+  cd "$HOME/tb"
+  run --separate-stderr "$CNFS" regen single
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "rails new single (recipe single.yml)" ]
+  [ "$output" = "single"$'\t'"regenerated"$'\t'"1 file changed, 1 insertion(+), 1 deletion(-)"$'\t'"git diff -- single" ]
+  [ "$(cat single/lib/own/thing.rb)" = mine ]
+  [ "$(cat single/config/routes.rb)" = new ]
+  [ ! -e single/.git ]
+  # Again: nothing changed since
+  git -c user.email=t@t -c user.name=t commit -qam regen
+  run --separate-stderr "$CNFS" regen --all
+  [ "$output" = "single"$'\t'"unchanged"$'\t'"-"$'\t'"~/tb/single" ]
+  run "$CNFS" regen nope
+  [ "$status" -eq 64 ]
+  cd "$HOME"
+  run "$CNFS" regen single
+  [ "$status" -eq 1 ]
+}
+
+@test "promote copies an app's committed files and its recipe to the showcase, once" {
+  recipes_repo
+  cd "$HOME/tb"
+  echo uncommitted > single/config/routes.rb
+  run --separate-stderr "$CNFS" promote single
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"single has uncommitted changes"* ]]
+  [ "$(cat "$HOME/showcase/single/config/routes.rb")" = old ]
+  [ -f "$HOME/showcase/single/lib/own/thing.rb" ]
+  [ -f "$HOME/showcase/recipes/single.yml" ] && [ -f "$HOME/showcase/recipes/single-seeds.rb" ]
+  grep -qx "commit: $(git rev-parse --short HEAD)" "$HOME/showcase/single/.promoted"
+  run "$CNFS" promote single
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"~/showcase/single is already there; -f replaces it"* ]]
+  run --separate-stderr "$CNFS" promote single -f
+  [ "$status" -eq 0 ]
+  CNFS_SHOWCASE="$HOME/elsewhere" run "$CNFS" promote single
+  [[ "$output" == *"no showcase at ~/elsewhere"* ]]
 }

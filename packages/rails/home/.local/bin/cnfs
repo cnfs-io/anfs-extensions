@@ -47,6 +47,7 @@ anfs_tool_paths cnfs
 : "${CNFS_SMOKE_TIMEOUT:=120}"
 : "${CNFS_UP_TIMEOUT:=90}"
 : "${CNFS_RUBY:=}"
+: "${CNFS_SHOWCASE:=}"
 RAILS_TEMPLATES_HOME="$XDG_CONFIG_HOME/rails"
 
 EX_UNAVAIL=69
@@ -147,7 +148,7 @@ any fail." \
   --example "cnfs smoke --login" \
   --example "cnfs smoke --login --host acme.localhost  # a tenant of a multi-tenant app" \
 
-cli_section "Servers cnfs up started"
+cli_section "Apps, their servers and databases"
 cli_cmd down "Stop what cnfs up started: its whole process group
 
 By the pid cnfs up recorded: TERM to its process group (rails server, or bin/dev's foreman
@@ -190,7 +191,28 @@ registry) run on an empty SQLite file, then dumped. No database of yours is open
   "${_target[@]}" \
   --example "cnfs db schema crm"
 
-cli_section Apps
+cli_cmd regen "Regenerate a recipes repo's apps, and show what changed
+
+In a repo with recipes/ (the testbed): cnfs new -f <recipe> <recipe> for each recipe named
+(--all: every recipe/<name>.yml with an app of its name), with the repo's recipes first, the
+app a plain dir of the repo (no .git of its own). What recipes/<name>.keep lists (paths in the
+app, one a line: its own code, which no template makes) is put back afterwards. APP STATUS
+FILES DETAIL: STATUS regenerated, unchanged or failed; FILES git diff --stat's summary. The
+diff is left in the working tree (new files added with git add -N) to review and commit." \
+  --opt "-a --all: Every recipe that has an app" \
+  --table "APP:app STATUS:status FILES:files DETAIL:detail" \
+  --example "cnfs regen single multi" \
+  --example "cnfs regen --all"
+cli_cmd promote "Copy a testbed app to the showcase repo
+
+Its committed files (git archive of HEAD: what was reviewed), its recipe and seeds
+(recipes/<app>.yml, <app>-*.rb), into CNFS_SHOWCASE (default: ../showcase beside the recipes
+repo), with .promoted recording the commit it came from. Nothing is committed there. -f
+replaces an app that is already there." \
+  --opt "-f --force: Replace the showcase's copy" \
+  --arg "app: An app of the recipes repo you are in" \
+  --example "cnfs promote chat" \
+  --example "CNFS_SHOWCASE=~/tmp/showcase cnfs promote chat"
 cli_cmd list "Engines, apps and recipes, by layer: partitia, appwork, apps
 
 NAME STATUS LAYER RECIPE PATH, one row for each engine in the catalog (gem-local's links;
@@ -1001,6 +1023,101 @@ cmd_logs() {
   [[ -n "$log" && -f "$log" ]] || die "$(_app_name "$app") runs in the foreground: its output is in its terminal"
   if ${CLI_OPT[follow]:-false}; then exec tail -n "$n" -F "$log"; fi
   exec tail -n "$n" "$log"
+}
+
+# --- regen, promote: a recipes repo's apps ------------------------------------------------------
+
+# The recipes repo you are in: the git root with a recipes/ dir
+_recipes_root() {
+  local root
+  root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not in a git repo (a recipes repo: the testbed)"
+  [[ -d "$root/recipes" ]] || die "no recipes/ in $(anfs_display "$root"): not a recipes repo"
+  echo "$root"
+}
+
+# One app: keep what <name>.keep lists, new -f, put it back, the diff's summary as a row
+_regen_app() {
+  local root="$1" name="$2" keep="$1/recipes/$2.keep" stash="" line files rc=0 log
+  log="$CNFS_STATE_HOME/regen/$name.log"
+  mkdir -p "$CNFS_STATE_HOME/regen"
+  if [[ -f "$keep" && -d "$root/$name" ]]; then
+    stash="$(mktemp -d)"
+    while IFS= read -r line; do
+      line="${line%%#*}" line="${line%"${line##*[![:space:]]}"}"
+      [[ -n "$line" && -e "$root/$name/$line" ]] || continue
+      mkdir -p "$stash/$(dirname "$line")"
+      cp -Rp "$root/$name/$line" "$stash/$line"
+    done < "$keep"
+  fi
+  (cd "$root" && CNFS_APPS_HOME="$root" CNFS_RECIPES_PATH="$root/recipes${CNFS_RECIPES_PATH:+:$CNFS_RECIPES_PATH}" \
+    "$0" new -f -q "$name" "$name" > "$log" 2>&1 < /dev/null) || rc=$?
+  if [[ -n "$stash" ]]; then
+    (cd "$stash" && find . -mindepth 1 -maxdepth 1 -exec cp -Rp {} "$root/$name/" \;)
+    rm -rf "$stash"
+  fi
+  # A plain dir of the repo: rails new's own repo goes (--skip-git would also skip the
+  # .gitignore the templates write to)
+  [[ ! -d "$root/$name/.git" ]] || rm -rf "$root/$name/.git"
+  if [[ $rc -ne 0 ]]; then
+    warn "$name: cnfs new failed ($(anfs_display "$log"))"
+    anfs_row "$name" failed "" "cnfs new -f $name $name exited $rc"
+    return 1
+  fi
+  git -C "$root" add -N -- "$name" 2>/dev/null || true
+  files="$(git -C "$root" diff --stat -- "$name" | sed -n '$p' | sed -E 's/^ +//')"
+  if [[ -z "$files" ]]; then anfs_row "$name" unchanged "" "$(anfs_display "$root/$name")"
+  else anfs_row "$name" regenerated "$files" "git diff -- $name"; fi
+}
+
+cmd_regen() {
+  local root f name row rows="" failed=0
+  root="$(_recipes_root)"
+  local -a names=()
+  if ${CLI_OPT[all]:-false}; then
+    for f in "$root"/recipes/*.yml; do
+      name="${f##*/}" name="${name%.yml}"
+      [[ -f "$root/$name/config/application.rb" ]] && names+=("$name")
+    done
+  fi
+  for name in ${CLI_PATTERNS[@]+"${CLI_PATTERNS[@]}"}; do
+    [[ -f "$root/recipes/$name.yml" ]] || anfs_fail "$CLI_EX_USAGE" "no recipe $name in $(anfs_display "$root/recipes")"
+    names+=("$name")
+  done
+  CLI_PATTERNS=()
+  [[ ${#names[@]} -gt 0 ]] || anfs_fail "$CLI_EX_USAGE" "name the recipes to regenerate, or --all"
+  for name in "${names[@]}"; do
+    anfs_info "Regenerating $name" >&2
+    row="$(_regen_app "$root" "$name")" || failed=1
+    rows+="$row"$'\n'
+  done
+  printf '%s' "$rows" | anfs_table
+  [[ $failed -eq 0 ]] || exit 1
+}
+
+cmd_promote() {
+  local app="$1" root show dest sha f
+  [[ "$app" =~ ^[a-zA-Z][a-zA-Z0-9_-]*$ ]] || anfs_fail "$CLI_EX_USAGE" "not an app name: $app"
+  root="$(_recipes_root)"
+  [[ -f "$root/$app/config/application.rb" ]] || die "no app $app in $(anfs_display "$root")"
+  [[ -n "$(git -C "$root" ls-files -- "$app" | head -n 1)" ]] || die "$app is not committed in $(anfs_display "$root"): promote what was reviewed"
+  [[ -z "$(git -C "$root" status --porcelain -- "$app")" ]] || warn "$app has uncommitted changes: they are not promoted (HEAD is)"
+  show="${CNFS_SHOWCASE:-$(dirname "$root")/showcase}"
+  [[ "$show" != "~/"* ]] || show="$HOME/${show#\~/}"
+  [[ -d "$show" ]] || die "no showcase at $(anfs_display "$show") (CNFS_SHOWCASE)"
+  dest="$show/$app"
+  if [[ -e "$dest" ]]; then
+    ${CLI_OPT[force]:-false} || die "$(anfs_display "$dest") is already there; -f replaces it"
+    rm -rf "$dest"
+  fi
+  sha="$(git -C "$root" rev-parse --short HEAD)"
+  git -C "$root" archive --format=tar HEAD -- "$app" | tar -x -C "$show"
+  mkdir -p "$show/recipes"
+  for f in "$root/recipes/$app.yml" "$root/recipes/$app"-*.rb "$root/recipes/$app.keep"; do
+    [[ -f "$f" ]] && cp -p "$f" "$show/recipes/"
+  done
+  printf 'from: %s\ncommit: %s\npromoted: %s\n' "$(anfs_display "$root")/$app" "$sha" "$(date -u +%Y-%m-%d)" > "$dest/.promoted"
+  anfs_item "$app" promoted "$(anfs_display "$dest") (from $sha)"
+  anfs_next "git -C $(anfs_display "$show") add $app recipes && git -C $(anfs_display "$show") commit"
 }
 
 # --- rails, rake, bundle: pass-through in the target's dir -------------------------------------
