@@ -8,11 +8,7 @@ templates:
   # Every gem the dev template would ask about is answered, so rails new asks nothing
   dev:
     gems:
-      ruby-lsp-rspec:
-        install: :required
       ruby-lsp-rails:
         install: :required
       factory_bot_rails:
-        install: :required
-      rspec-rails:
         install: :required

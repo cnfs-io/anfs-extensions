@@ -242,8 +242,8 @@ what the other commands take as a target." \
   --example "cnfs ls 'test*' --json"
 cli_cmd path "An app's dir, or an engine's dummy (and back); cd goes there
 
-With an app's name: its dir in CNFS_APPS_HOME. Without: in an engine's dummy (spec/dummy or
-test/dummy), the engine's root; elsewhere in an engine, its dummy. cnfs cd changes to it,
+With an app's name: its dir in CNFS_APPS_HOME. Without: in an engine's dummy (test/dummy, or
+spec/dummy in an older engine), the engine's root; elsewhere in an engine, its dummy. cnfs cd changes to it,
 through the shell function (~/.config/sh/20-tools/cnfs.sh); without the function, cd prints
 it as path does." \
   --alias cd \
@@ -256,8 +256,9 @@ cli_group engine "Rails engines: new, the catalog, the contract"
 cli_cmd "engine new" "Create an engine of the family, in the repo you are in
 
 partitia-dev's generator (partitia:engine): rails plugin new <layer>-<name> --mountable with
-its dummy in spec/dummy, then the family's files over it: the gemspec's catalog metadata,
-registered with partitia-support, the installer skeleton, Gemfile, RuboCop, RSpec, a SQLite
+its dummy in test/dummy, then the family's files over it: the gemspec's catalog metadata,
+registered with partitia-support, the installer skeleton, Gemfile, RuboCop (rubocop-minitest,
+the repo's .rubocop-base.yml), Minitest (test_helper, FactoryBot, SimpleCov, rake test), a SQLite
 dummy reading the migrations registry, Procfile.dev on \$PORT, AGENTS.md; and the repo's CI
 matrix and dependabot.yml name it. Then bundle lock with the CI platforms, and cnfs check.
 Through the shell function you are left in it. Same as cnfs new engine." \
@@ -331,7 +332,7 @@ examples, failures, pending, RuboCop offenses, wall time (on stderr when piped o
   --example "cnfs test --status=failed  # every gem, only what failed"
 cli_cmd lint "Run gems' RuboCop here, on the working tree
 
-bin/rubocop (else bundle exec rubocop) in each gem's dir, as cnfs test runs rspec: the same
+bin/rubocop (else bundle exec rubocop) in each gem's dir, as cnfs test runs the tests: the same
 Ruby, gems, table and totals (--summary: those alone). Output in
 CNFS_STATE_HOME/test/<gem>.rubocop.log. Exit 1 if any fail." \
   --opt "--summary: Only the totals, no table (with --json: an object)" \
@@ -361,7 +362,7 @@ cli_cmd bundle "bundle in the target's gem dir, under its Ruby
 
 As cnfs rails, but in the gem's dir: an engine's root, where its Gemfile is." \
   "${_pass[@]}" \
-  --example "cnfs bundle crm -- exec rspec spec/models" \
+  --example "cnfs bundle crm -- exec rails test test/models" \
   --example "cnfs bundle -- outdated"
 
 cli_group gems "The development machine's gem server: pcm's cnfs/gemstash"
@@ -523,7 +524,7 @@ TOPIC
 topic_engines() {
   cat <<'TOPIC'
 An engine is a gem: cnfs new engine <name> (cnfs engine new) makes one
-of the family with partitia-dev's generator, its dummy app in spec/dummy,
+of the family with partitia-dev's generator, its dummy app in test/dummy,
 which is how it runs and is tested on its own. The dummy is an app to
 cnfs: in the engine, cnfs up, down, logs, db, console, services and smoke act on
 it (cnfs up crm: crm's, from anywhere).
@@ -632,7 +633,7 @@ _app_dir() {
 }
 
 _in_app() {
-  _app_dir || die "not in a Rails app or engine (nothing with config/application.rb or spec/dummy)"
+  _app_dir || die "not in a Rails app or engine (nothing with config/application.rb or test/dummy)"
 }
 
 # Tell the shell function where to go: it passes CNFS_CD_FILE and cds to what is written there
@@ -1467,8 +1468,15 @@ _check_gem() {
     _check fail "§10 CI matrix" "not in .github/workflows/ci.yml's gem matrix"
   fi
 
-  # A dummy with a database (cognito's has none, by design)
-  if [[ -f "$dir/spec/dummy/config/database.yml" ]]; then
+  # A dummy with a database (cognito's has none, by design): Minitest's rails/test_help keeps
+  # its test database on the schema; an engine from before Minitest (spec/), maintain_test_schema!
+  if [[ -f "$dir/test/dummy/config/database.yml" ]]; then
+    if grep -qsE '^[[:space:]]*require "rails/test_help"|maintain_test_schema!' "$dir/test/test_helper.rb"; then
+      _check ok "§10 test schema"
+    else
+      _check fail "§10 test schema" "test/test_helper.rb lacks require \"rails/test_help\" (it keeps the test database on the schema)"
+    fi
+  elif [[ -f "$dir/spec/dummy/config/database.yml" ]]; then
     if grep -qs 'maintain_test_schema!' "$dir/spec/rails_helper.rb"; then
       _check ok "§10 test schema"
     else
@@ -1536,7 +1544,8 @@ _check_family() {
   f="$(cd "$dir" && grep -rlE '^[[:space:]]*default_scope' app lib 2>/dev/null | sort | head -n 1 || true)"
   if [[ -n "$f" ]]; then _check fail "default_scope" "$f: use a named scope where it applies (AGENTS.md)"
   else _check ok "default_scope" "none"; fi
-  local db="$dir/spec/dummy/config/database.yml"
+  local db="$dir/test/dummy/config/database.yml"
+  [[ -f "$db" ]] || db="$dir/spec/dummy/config/database.yml"
   if [[ -s "$db" ]]; then
     if grep -qE '^[[:space:]]*adapter:' "$db" && ! grep -qE '^[[:space:]]*adapter:[[:space:]]*sqlite3' "$db"; then
       _check fail "SQLite" "the dummy's database.yml is not sqlite3 (activerecord-tenanted supports only SQLite)"

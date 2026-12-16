@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # ruby-ci <dir>... — inside the ruby-ci container: clone /src (what is committed, as CI sees
-# it), then for each gem dir: a frozen bundle install, rspec when there is a spec/ dir, and
-# rubocop when there is a bin/rubocop.
+# it), then for each gem dir: a frozen bundle install, its tests (rspec with a spec/ dir, else
+# Minitest with a test/ dir: bin/rails test, else bundle exec rake test), and rubocop when there
+# is a bin/rubocop.
 #
 # stdout: one tab-separated row per dir: DIR STATUS SPECS LINT (STATUS is passed or failed).
 # stderr: progress, and the tail of each failing step's output. Exit 1 if any dir failed.
@@ -45,6 +46,12 @@ for dir in "$@"; do
   if [[ -d spec ]]; then
     bundle exec rspec >"$log" 2>&1 || status=failed
     specs=$(grep -E '^[0-9]+ examples?, ' "$log" | tail -n 1)
+    [[ -n "$specs" ]] || specs="did not run"
+    [[ "$status" == passed ]] || tail -n 30 "$log" >&2
+  elif [[ -d test ]]; then
+    if [[ -x bin/rails ]]; then bin/rails test >"$log" 2>&1 || status=failed
+    else bundle exec rake test >"$log" 2>&1 || status=failed; fi
+    specs=$(grep -E '^[0-9]+ runs?, ' "$log" | tail -n 1)
     [[ -n "$specs" ]] || specs="did not run"
     [[ "$status" == passed ]] || tail -n 30 "$log" >&2
   fi

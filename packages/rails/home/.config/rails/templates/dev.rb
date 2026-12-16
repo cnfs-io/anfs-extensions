@@ -16,32 +16,32 @@ tpl.gem("amazing_print", install: :optional)
 # tpl.gem("dink", install: :required, gemspec: true, requirements: ["> 2", "< 3"])
 
 tpl.gem_group :development do
-  gem('ruby-lsp-rspec', require: false)
   gem('ruby-lsp-rails', require: false)
 end
 
+# Tests are Rails' Minitest (rails new's default), with FactoryBot's factories in test/factories
 tpl.gem_group :development, :test do
   gem('factory_bot_rails')
-  gem('rspec-rails')
 end
 
 after_bundling(__FILE__) do
-  if tpl.selected_gems.include?('rspec-rails')
-    # TODO: remove the generated test directory
-    rails_command("generate rspec:install")
-  end
-end
-
-after_bundle_plugin do
-  engine_file = "lib/#{app_name}/engine.rb"
-
-  inject_into_file engine_file, after: "isolate_namespace #{camelized}\n" do
-    <<~RUBY.indent(4)
-
-      config.generators do |g|
-        g.test_framework :rspec
+  test_helper = 'test/test_helper.rb'
+  path = File.expand_path(test_helper, destination_root)
+  if tpl.selected_gems.include?('factory_bot_rails') && File.exist?(path) &&
+     !File.read(path).include?('FactoryBot::Syntax::Methods')
+    if File.read(path).include?("    fixtures :all\n")
+      inject_into_file test_helper, after: "    fixtures :all\n" do
+        "\n    # FactoryBot's create, build, attributes_for (test/factories)\n    include FactoryBot::Syntax::Methods\n"
       end
-    RUBY
+    else
+      append_to_file test_helper, <<~RUBY
+
+        # FactoryBot's create, build, attributes_for (test/factories)
+        class ActiveSupport::TestCase
+          include FactoryBot::Syntax::Methods
+        end
+      RUBY
+    end
   end
 end
 

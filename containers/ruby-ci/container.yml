@@ -1,5 +1,5 @@
 version: 0.1.3
-description: A repo's Ruby CI job (bundle, rspec, rubocop per gem) in a throwaway Linux container
+description: A repo's Ruby CI job (bundle, tests, rubocop per gem) in a throwaway Linux container
 upstream: docker.io/library/ruby
 url: https://hub.docker.com/_/ruby
 memory: 2g

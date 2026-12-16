@@ -577,9 +577,11 @@ check_repo() {
   local g
   mkdir -p "$HOME/eng/.github/workflows"
   printf 'jobs:\n  test:\n    strategy:\n      matrix:\n        gem: [ good ]\n' > "$HOME/eng/.github/workflows/ci.yml"
+  # good: Minitest's test/dummy; bad: an older engine's spec/dummy
+  mkdir -p "$HOME/eng/good/test/dummy/config" "$HOME/eng/bad/spec/dummy/config"
+  touch "$HOME/eng/good/test/dummy/config/database.yml" "$HOME/eng/bad/spec/dummy/config/database.yml"
   for g in good bad; do
-    mkdir -p "$HOME/eng/$g/lib/partitia/$g" "$HOME/eng/$g/spec/dummy/config" "$HOME/eng/$g/app/views/things"
-    touch "$HOME/eng/$g/spec/dummy/config/database.yml"
+    mkdir -p "$HOME/eng/$g/lib/partitia/$g" "$HOME/eng/$g/app/views/things"
   done
   cat > "$HOME/eng/good/partitia-good.gemspec" <<'EOF'
   spec.name = "partitia-good"
@@ -590,7 +592,7 @@ check_repo() {
   spec.add_dependency "rails"
 EOF
   printf 'PLATFORMS\n  aarch64-linux-gnu\n  arm64-darwin\n  x86_64-linux-gnu\n\n' > "$HOME/eng/good/Gemfile.lock"
-  echo "ActiveRecord::Migration.maintain_test_schema!" > "$HOME/eng/good/spec/rails_helper.rb"
+  printf 'require_relative "dummy/config/environment"\nrequire "rails/test_help"\n' > "$HOME/eng/good/test/test_helper.rb"
   printf 'module Partitia\n  module Good\n    class Engine < ::Rails::Engine\n      Partitia::Support.plugins << self\n    end\n  end\nend\n' > "$HOME/eng/good/lib/partitia/good/engine.rb"
   mkdir -p "$HOME/eng/good/lib/generators/partitia/good/install"
   printf '%s\n' 'insert_into_file "f", "x", after: /y/, force: true' \
@@ -1903,7 +1905,7 @@ EOF2
   mkdir -p good/app/javascript good/app/models good/db/migrate
   touch good/app/javascript/x.js good/db/migrate/1_x.rb
   echo "  default_scope { order(:x) }" > good/app/models/thing.rb
-  printf 'default:\n  adapter: postgresql\n' > good/spec/dummy/config/database.yml
+  printf 'default:\n  adapter: postgresql\n' > good/test/dummy/config/database.yml
   echo '  spec.metadata["partitia.tables"] = "tenant"' >> good/partitia-good.gemspec
   run "$CNFS" check good
   [ "$status" -eq 1 ]
