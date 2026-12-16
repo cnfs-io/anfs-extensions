@@ -40,7 +40,7 @@ module CnfsCatalog
 
   class Error < StandardError; end
 
-  Engine = Struct.new(:name, :prefix, :short, :dir, :tenancy, :tables, :requires, :provides,
+  Engine = Struct.new(:name, :prefix, :short, :dir, :version, :tenancy, :tables, :requires, :provides,
                       :install_after, :groups, :notes, :installer, keyword_init: true) do
     def catalogued? = !tenancy.nil?
     def to_s = name
@@ -61,7 +61,7 @@ module CnfsCatalog
     prefix, short = spec.name.split("-", 2)
     generator = File.join(dir, "lib/generators", prefix, short.to_s, "install/install_generator.rb")
     Engine.new(
-      name: spec.name, prefix: prefix, short: short, dir: dir,
+      name: spec.name, prefix: prefix, short: short, dir: dir, version: spec.version.to_s,
       tenancy: meta["partitia.tenancy"]&.strip, tables: list.call("tables"),
       requires: list.call("requires"), provides: list.call("provides"),
       install_after: list.call("install_after"), groups: list.call("groups"),

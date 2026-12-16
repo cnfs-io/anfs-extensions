@@ -23,6 +23,8 @@ setup() {
   unset CNFS_CONFIG_HOME CNFS_DATA_HOME CNFS_STATE_HOME CNFS_CACHE_HOME
   export HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
   export ANFS_LOG=off ANFS_TABLE=tsv
+  # new's engines from gem-local's checkouts: no gem server to start (one test sets gemstash)
+  export CNFS_GEM_SOURCE=local
   CALLS="$BATS_TEST_TMPDIR/calls"
   export CALLS
   stub rails <<'EOF'
@@ -223,6 +225,39 @@ EOF
   NO_GEMS=1 run "$CNFS" new three
   [ "$status" -eq 0 ]
   [ ! -e "$HOME/apps/three.yml" ]
+}
+
+@test "new: CNFS_GEM_SOURCE gemstash (the default) starts the gem server for a recipe and tells the templates" {
+  export CNFS_APPS_HOME="$HOME/apps"
+  unset CNFS_GEM_SOURCE
+  stub rails <<'EOF'
+echo "rails $* source=$CNFS_GEM_SOURCE url=$CNFS_GEMS_URL" >> "$CALLS"
+mkdir -p "$2/config" && touch "$2/config/application.rb"
+EOF
+  stub curl <<'EOF'
+echo "curl ${*: -1}" >> "$CALLS"
+[[ -n "${GEMS_UP:-}" ]]
+EOF
+  stub pcm <<'EOF'
+echo "pcm $*" >> "$CALLS"
+EOF
+  echo "templates: {}" > "$HOME/apps/r.yml"
+  # No recipe: no engines, no gem server
+  run "$CNFS" new plain
+  [ "$status" -eq 0 ]
+  ! grep -q '^curl' "$CALLS"
+  GEMS_UP=1 run "$CNFS" new r one
+  [ "$status" -eq 0 ]
+  grep -qx "curl http://localhost:9292/health" "$CALLS"
+  ! grep -q '^pcm' "$CALLS"
+  grep -qx "rails new one source=gemstash url=http://localhost:9292" "$CALLS"
+  # Down: started (and here never answers)
+  CNFS_GEMS_TIMEOUT=1 run "$CNFS" new r two
+  [ "$status" -eq 1 ]
+  grep -qx "pcm up cnfs/gemstash" "$CALLS"
+  CNFS_GEM_SOURCE=git run "$CNFS" new r three
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"CNFS_GEM_SOURCE is gemstash or local, not 'git'"* ]]
 }
 
 @test "new refuses an app that is there, and -f replaces it" {
@@ -872,7 +907,9 @@ services_app() {
   printf 'source "https://rubygems.org"\ngem "partitia-support"\ngem "partitia-cognito"\n%s' \
     "${TENANTED:+gem \"partitia-tenanted\"$'\n'}" > "$HOME/shop/Gemfile"
   printf 'PATH\n  remote: %s\n  specs:\n    partitia-support (0.1.0)\n\nGEM\n' "$tgem" > "$HOME/shop/Gemfile.lock"
-  printf -- '---\nservices: [%s]\n' "${SERVICES-authentik, telemetry, glitchtip}" > "$HOME/shop.yml"
+  # A recipe's answers have symbols (install: :required)
+  printf -- '---\ntemplates:\n  dev:\n    gems:\n      x:\n        install: :required\nservices: [%s]\n' \
+    "${SERVICES-authentik, telemetry, glitchtip}" > "$HOME/shop.yml"
   printf '/log/*' > "$HOME/shop/.gitignore"
   cat > "$HOME/shop/bin/rails" <<'EOF'
 #!/usr/bin/env bash

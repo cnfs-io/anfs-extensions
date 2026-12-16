@@ -52,6 +52,7 @@ anfs_tool_paths cnfs
 : "${CNFS_GEMS_URL:=http://localhost:9292}"
 : "${CNFS_GEMS_TIMEOUT:=120}"
 : "${CNFS_RELEASE_AUDIT:=warn}"
+: "${CNFS_GEM_SOURCE:=gemstash}"
 RAILS_TEMPLATES_HOME="$XDG_CONFIG_HOME/rails"
 
 EX_UNAVAIL=69
@@ -826,15 +827,26 @@ cmd_new() {
     anfs_info "Removed $(anfs_display "$dir")"
   fi
 
+  case "$CNFS_GEM_SOURCE" in
+    gemstash) # The recipe's engines come from the gem server: it has to answer
+      [[ -z "$recipe_file" && ! -f "$home/$name.yml" ]] || _gems_ensure ;;
+    local) ;;
+    *) anfs_fail "$CLI_EX_USAGE" "CNFS_GEM_SOURCE is gemstash or local, not '$CNFS_GEM_SOURCE'" ;;
+  esac
+  # The partitia template reads them
+  export CNFS_GEM_SOURCE CNFS_GEMS_URL
+
   [[ -z "$recipe_file" ]] || anfs_info "Recipe: $(anfs_display "$recipe_file")"
   [[ ! -f "$home/$name.yml" || "$home/$name.yml" == "$recipe_file" ]] || anfs_info "Recipe: $(anfs_display "$home/$name.yml")"
+  # gem-local's RUBYLIB unset (as cnfs test and up): the app loads the gems its Gemfile names,
+  # not whatever checkouts the shell puts first on the load path
   if [[ -f "$home/$name.sh" ]]; then
     anfs_info "Running $(anfs_display "$home/$name.sh")"
-    (cd "$home" && CNFS_APP="$name" CNFS_RECIPE="$recipe_file" bash "./$name.sh" "$@")
+    (cd "$home" && unset RUBYLIB && CNFS_APP="$name" CNFS_RECIPE="$recipe_file" bash "./$name.sh" "$@")
   elif [[ -n "$recipe_file" ]]; then
-    (cd "$home" && CNFS_RECIPE="$recipe_file" rails new "$name" "$@")
+    (cd "$home" && unset RUBYLIB && CNFS_RECIPE="$recipe_file" rails new "$name" "$@")
   else
-    (cd "$home" && rails new "$name" "$@")
+    (cd "$home" && unset RUBYLIB && rails new "$name" "$@")
   fi
 
   [[ -d "$dir" ]] || die "no app at $(anfs_display "$dir") afterwards"
@@ -1251,7 +1263,8 @@ _regen_app() {
   fi
   # A plain dir of the repo: rails new's own repo goes (--skip-git would also skip the
   # .gitignore the templates write to)
-  [[ ! -d "$root/$name/.git" ]] || rm -rf "$root/$name/.git"
+  # .git can still be written to as rails new's git exits (rm: Directory not empty): once more
+  [[ ! -d "$root/$name/.git" ]] || rm -rf "$root/$name/.git" 2>/dev/null || { sleep 1; rm -rf "$root/$name/.git"; }
   if [[ $rc -ne 0 ]]; then
     warn "$name: cnfs new failed ($(anfs_display "$log"))"
     anfs_row "$name" failed "" "cnfs new -f $name $name exited $rc"
@@ -2903,7 +2916,7 @@ _app_yml() {
 # A yml's services:, one a line (a list, or a space-separated string). Nothing when it has none.
 _yml_services() {
   ruby -ryaml -e '
-    v = (YAML.safe_load_file(ARGV[0]) || {})["services"]
+    v = (YAML.safe_load_file(ARGV[0], permitted_classes: [Symbol]) || {})["services"]
     puts(v.is_a?(Array) ? v.map(&:to_s) : v.to_s.split)' "$1"
 }
 
@@ -2956,7 +2969,7 @@ SERVICES_READ='
 require "yaml"
 require "erb"
 app, yml, gems = ARGV
-(yml.to_s.empty? ? [] : Array((YAML.safe_load_file(yml) || {})["services"]).flat_map { |s| s.to_s.split })
+(yml.to_s.empty? ? [] : Array((YAML.safe_load_file(yml, permitted_classes: [Symbol]) || {})["services"]).flat_map { |s| s.to_s.split })
   .each { |s| puts ["cnfs:service", s].join("\t") }
 mod = File.read(File.join(app, "config/application.rb"))[/^\s*module\s+([A-Z]\w*)/, 1].to_s
 slug = mod.gsub(/([A-Z]+)([A-Z][a-z])/, "\\1_\\2").gsub(/([a-z\d])([A-Z])/, "\\1_\\2").downcase.tr("_", "-")
