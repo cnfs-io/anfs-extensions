@@ -1481,10 +1481,11 @@ _check_gem() {
 }
 
 # The AGENTS.md rules every engine of the family keeps: no JavaScript in the engine (ADR 0008:
-# the host's), no default_scope, SQLite, its migrations reaching the app through the registry
+# the host's; an installer's templates, lib/generators/**/templates/, are the app's, not the
+# engine's), no default_scope, SQLite, its migrations reaching the app through the registry
 _check_family() {
   local dir="$1" f
-  f="$(cd "$dir" && find app lib -type f \( -name '*.js' -o -name '*.ts' -o -path 'app/javascript/*' \) 2>/dev/null | sort | head -n 1 || true)"
+  f="$(cd "$dir" && find app lib -type f \( -name '*.js' -o -name '*.ts' -o -path 'app/javascript/*' \) -not -path 'lib/generators/*/templates/*' 2>/dev/null | sort | head -n 1 || true)"
   if [[ -n "$f" ]]; then _check fail "§8 no JavaScript" "$f: an engine ships none (ADR 0008; the host's Stimulus)"
   else _check ok "§8 no JavaScript"; fi
   f="$(cd "$dir" && grep -rlE '^[[:space:]]*default_scope' app lib 2>/dev/null | sort | head -n 1 || true)"

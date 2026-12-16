@@ -1828,6 +1828,18 @@ EOF2
   run "$CNFS" check good
   [ "$status" -eq 1 ]
   [[ "$output" == *"good"$'\t'"fail"$'\t'"§8 no JavaScript"$'\t'"app/javascript/x.js"* ]]
+  # An installer's template is the app's: not the engine's JavaScript
+  rm good/app/javascript/x.js
+  mkdir -p good/lib/generators/good/install/templates
+  touch good/lib/generators/good/install/templates/x_controller.js
+  run "$CNFS" check good --all
+  [[ "$output" == *"good"$'\t'"ok"$'\t'"§8 no JavaScript"* ]]
+  touch good/lib/generators/good/install/x.js
+  run "$CNFS" check good
+  [[ "$output" == *"good"$'\t'"fail"$'\t'"§8 no JavaScript"$'\t'"lib/generators/good/install/x.js"* ]]
+  rm good/lib/generators/good/install/x.js
+  touch good/app/javascript/x.js
+  run "$CNFS" check good
   [[ "$output" == *"good"$'\t'"fail"$'\t'"default_scope"$'\t'"app/models/thing.rb"* ]]
   [[ "$output" == *"good"$'\t'"fail"$'\t'"SQLite"* ]]
   [[ "$output" == *"good"$'\t'"fail"$'\t'"§3 migrations registered"* ]]
