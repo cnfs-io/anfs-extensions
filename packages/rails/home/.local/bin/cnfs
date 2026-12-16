@@ -212,6 +212,26 @@ fail." \
   --table "GEM:gem STATUS:status SPECS:specs LINT:lint" \
   --example "cnfs ci" \
   --example "cnfs ci 'iam*' cognito"
+cli_cmd test "Run gems' specs here, on the working tree
+
+bundle exec rspec in each gem's dir, under the repo's CI Ruby (ci.yml's RUBY_VERSION, else
+CNFS_RUBY, through mise) and with gem-local's RUBYLIB unset, so the bundle decides what loads:
+GEM STATUS SPECS LINT, as ci. Patterns pick the repo's gems (its CI matrix, else every gem
+dir), else engines in the catalog (gem-local's links); none: the gem you are in, else all of
+them. A gem's output is in CNFS_STATE_HOME/test/<gem>.rspec.log; a failure names the failed
+examples. Exit 1 if any fail." \
+  --opt "-r --rubocop: Also run RuboCop (bin/rubocop, else bundle exec rubocop)" \
+  --table "GEM:gem STATUS:status SPECS:specs LINT:lint" \
+  --example "cnfs test  # the gem you are in" \
+  --example "cnfs test crm gtd -r  # and RuboCop" \
+  --example "cnfs test --status=failed  # every gem, only what failed"
+cli_cmd lint "Run gems' RuboCop here, on the working tree
+
+bin/rubocop (else bundle exec rubocop) in each gem's dir, as cnfs test runs rspec: the same
+Ruby, gems and table. Output in CNFS_STATE_HOME/test/<gem>.rubocop.log. Exit 1 if any fail." \
+  --table "GEM:gem STATUS:status SPECS:specs LINT:lint" \
+  --example "cnfs lint" \
+  --example "cnfs lint 'c*'"
 cli_group template "The Rails templates in ~/.config/rails"
 cli_cmd "template list" "The templates, partials left out" --alias ls \
   --table "TEMPLATE:template PATH:path" \
@@ -360,8 +380,9 @@ its catalog metadata (9), and CI: the matrix, the lockfile's platforms,
 required_ruby_version, the test schema (10).
 
 cnfs engine list is the catalog the recipes resolve against: each linked
-engine's metadata. cnfs ci runs the repo's CI workflow in a container, on
-what is committed.
+engine's metadata. cnfs test and cnfs lint run a gem's specs and RuboCop
+here, on the working tree, under the CI Ruby; cnfs ci runs the repo's CI
+workflow in a container, on what is committed.
 TOPIC
 }
 
@@ -991,6 +1012,184 @@ cmd_ci() {
   done <<< "$rows" | anfs_table
   [[ $rc -eq 0 ]] || exit 1
 }
+
+# --- test, lint: a gem's specs and RuboCop, here, on the working tree ---------------------------
+
+# The gem dir $PWD is in, under the repo root $1 (nothing when it is in none)
+_gem_here() {
+  local root="$1" dir="$PWD"
+  while [[ "$dir" == "$root"/* ]]; do
+    compgen -G "$dir/*.gemspec" >/dev/null && { echo "$dir"; return 0; }
+    dir="$(dirname "$dir")"
+  done
+  return 1
+}
+
+# The engines gem-local links (RUBY_LOCAL_GEMS_HOME): "<gem name> <dir>", one a line
+_catalog_links() {
+  local home="${RUBY_LOCAL_GEMS_HOME:-$XDG_DATA_HOME/gems}" l
+  for l in "$home"/partitia-* "$home"/appwork-*; do
+    [[ -d "$l" ]] && echo "${l##*/} $(cd -P "$l" && pwd -P)"
+  done
+  return 0
+}
+
+# The gems a command acts on, into GEMS_DIRS (dirs) and GEMS_ROOT (the repo, if any), from the
+# patterns: the repo's gems (its CI matrix, else every gem dir), else the catalog's engines by
+# name (crm, appwork-crm). None: the gem $PWD is in, else every one of the repo's. A pattern that
+# names nothing is a usage error.
+_pick_gems() {
+  local wf matrix p n hit here name dir
+  local -a names=()
+  GEMS_DIRS=() GEMS_ROOT=""
+  if GEMS_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+    wf="$GEMS_ROOT/.github/workflows/ci.yml"
+    matrix=""
+    [[ ! -f "$wf" ]] || matrix="$(sed -nE 's/^[[:space:]]*gem:[[:space:]]*\[(.*)\].*/\1/p' "$wf" | head -n 1 | tr ',' ' ')"
+    if [[ -n "${matrix// /}" ]]; then
+      read -ra names <<< "$matrix"
+    else
+      for dir in "$GEMS_ROOT"/*/; do
+        dir="${dir%/}"
+        compgen -G "$dir/*.gemspec" >/dev/null && names+=("${dir##*/}")
+      done
+    fi
+  else
+    GEMS_ROOT=""
+  fi
+
+  if [[ ${#CLI_PATTERNS[@]} -eq 0 ]]; then
+    if [[ -n "$GEMS_ROOT" ]] && here="$(_gem_here "$GEMS_ROOT")"; then
+      GEMS_DIRS=("$here")
+    elif [[ -z "$GEMS_ROOT" ]] && compgen -G "$PWD/*.gemspec" >/dev/null; then
+      GEMS_DIRS=("$PWD")
+    else
+      [[ ${#names[@]} -gt 0 ]] || die "no gems here: in a repo of gems, or name them (cnfs ls)"
+      for n in "${names[@]}"; do GEMS_DIRS+=("$GEMS_ROOT/$n"); done
+    fi
+    return 0
+  fi
+
+  shopt -s nocasematch
+  for p in "${CLI_PATTERNS[@]}"; do
+    hit=false
+    # shellcheck disable=SC2053 # a glob, on purpose
+    for n in ${names[@]+"${names[@]}"}; do
+      [[ "$n" == $p ]] && { GEMS_DIRS+=("$GEMS_ROOT/$n"); hit=true; }
+    done
+    $hit && continue
+    while read -r name dir; do
+      # shellcheck disable=SC2053 # a glob, on purpose
+      [[ "$name" == $p || "${name#*-}" == $p ]] && { GEMS_DIRS+=("$dir"); hit=true; }
+    done < <(_catalog_links)
+    $hit || { shopt -u nocasematch; anfs_fail "$CLI_EX_USAGE" "$p names no gem here${names[*]:+ (${names[*]})} nor in the catalog (cnfs engine list)"; }
+  done
+  shopt -u nocasematch
+  # Each once, in order
+  local -A seen=()
+  local -a out=()
+  for dir in "${GEMS_DIRS[@]}"; do [[ -n "${seen[$dir]:-}" ]] || { seen[$dir]=1; out+=("$dir"); }; done
+  GEMS_DIRS=("${out[@]}")
+}
+
+# The Ruby a gem runs under: CNFS_RUBY, else its repo's CI (ci.yml's RUBY_VERSION), else the
+# gem's .ruby-version; nothing: whatever ruby is on PATH
+_gem_ruby() {
+  local dir="$1" root wf v=""
+  if [[ -n "${CNFS_RUBY:-}" ]]; then echo "$CNFS_RUBY"; return 0; fi
+  if root="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)"; then
+    wf="$root/.github/workflows/ci.yml"
+    [[ ! -f "$wf" ]] || v="$(sed -nE 's/^[[:space:]]*RUBY_VERSION:[[:space:]]*"?ruby-([0-9][0-9.]*)"?.*/\1/p' "$wf" | head -n 1)"
+  fi
+  [[ -n "$v" || ! -f "$dir/.ruby-version" ]] || v="$(sed -nE 's/^(ruby-)?([0-9][0-9.]*).*/\2/p' "$dir/.ruby-version" | head -n 1)"
+  echo "$v"
+}
+
+# Run a command in a gem's (or app's) dir $1 under its Ruby and its bundle: gem-local's RUBYLIB
+# (the person's checkouts) unset, so a worktree's code is what loads
+_in_bundle() {
+  local dir="$1" v
+  shift
+  v="$(_gem_ruby "$dir")"
+  local -a under=()
+  [[ -z "$v" ]] || ! command -v mise >/dev/null 2>&1 || under=(mise exec "ruby@$v" --)
+  (cd "$dir" && env -u RUBYLIB ${under[@]+"${under[@]}"} "$@")
+}
+
+# rspec's summary line: "64 examples, 0 failures" (and pending), or what went wrong outside them
+_rspec_summary() {
+  local s e
+  s="$(grep -E '^[0-9]+ examples?, [0-9]+ failures?' "$1" | sed -n '$p' || true)"
+  e="$(grep -oE '[0-9]+ errors? occurred outside of examples' "$1" | sed -n '$p' || true)"
+  if [[ -n "$e" ]]; then echo "${e% occurred outside of examples} outside examples"
+  else echo "${s:-no summary (see the log)}"
+  fi
+}
+
+# RuboCop's: "no offenses" or "3 offenses"
+_rubocop_summary() {
+  local s
+  s="$(grep -E 'files? inspected' "$1" | sed -n '$p' || true)"
+  case "$s" in
+    *"no offenses"*) echo "no offenses" ;;
+    *offense*) sed -nE 's/.* ([0-9]+ offenses?) detected.*/\1/p' <<< "$s" ;;
+    *) echo "no summary (see the log)" ;;
+  esac
+}
+
+# One gem: specs (when $2) and lint (when $3); a row, and TEST_FAILED
+_test_gem() {
+  local dir="$1" specs="$2" lint="$3" gem="${1##*/}" log rc st=passed s="" l=""
+  mkdir -p "$CNFS_STATE_HOME/test"
+  if $specs; then
+    log="$CNFS_STATE_HOME/test/$gem.rspec.log"
+    if [[ ! -d "$dir/spec" ]]; then
+      s="no spec/"
+    else
+      rc=0
+      _in_bundle "$dir" bundle exec rspec > "$log" 2>&1 < /dev/null || rc=$?
+      s="$(_rspec_summary "$log")"
+      if [[ $rc -ne 0 ]]; then
+        st=failed
+        warn "$gem: rspec failed ($(anfs_display "$log"))"
+        grep -E '^rspec \./' "$log" | head -n 20 >&2 || true
+      fi
+    fi
+  fi
+  if $lint; then
+    log="$CNFS_STATE_HOME/test/$gem.rubocop.log"
+    rc=0
+    if [[ -x "$dir/bin/rubocop" ]]; then _in_bundle "$dir" bin/rubocop > "$log" 2>&1 < /dev/null || rc=$?
+    else _in_bundle "$dir" bundle exec rubocop > "$log" 2>&1 < /dev/null || rc=$?
+    fi
+    l="$(_rubocop_summary "$log")"
+    if [[ $rc -ne 0 ]]; then
+      st=failed
+      warn "$gem: rubocop failed ($(anfs_display "$log"))"
+    fi
+  fi
+  anfs_row "$gem" "$st" "$s" "$l"
+  [[ "$st" != failed ]]
+}
+
+_test_run() {
+  local specs="$1" lint="$2" dir v row rows="" failed=0
+  _pick_gems
+  # The rows name the gems: the patterns were for picking them
+  CLI_PATTERNS=()
+  v="$(_gem_ruby "${GEMS_DIRS[0]}")"
+  local -a names=("${GEMS_DIRS[@]##*/}")
+  anfs_info "Ruby ${v:-on PATH}: ${names[*]}" >&2
+  for dir in "${GEMS_DIRS[@]}"; do
+    row="$(_test_gem "$dir" "$specs" "$lint")" || failed=1
+    rows+="$row"$'\n'
+  done
+  printf '%s' "$rows" | anfs_table
+  [[ $failed -eq 0 ]] || exit 1
+}
+
+cmd_test() { _test_run true "${CLI_OPT[rubocop]:-false}"; }
+cmd_lint() { _test_run false true; }
 
 # --- services: the pcm services an app's engines declare (ARCHITECTURE §9) ----------------------
 

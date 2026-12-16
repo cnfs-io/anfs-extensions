@@ -19,7 +19,7 @@ setup() {
   XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
   XDG_STATE_HOME="$HOME/.local/state" XDG_CACHE_HOME="$HOME/.cache"
   unset CNFS_APPS_HOME CNFS_BIND CNFS_HOST CNFS_PORT CNFS_CD_FILE ANFS_DEBUG ANFS_JSON
-  unset CNFS_SECRETS_STORE CNFS_FNOX_PROVIDER CNFS_SMOKE_TIMEOUT CNFS_LOGIN_USER CNFS_LOGIN_PASSWORD PCM_CONFIG_HOME PCM_CONTAINERS_HOME
+  unset CNFS_RUBY CNFS_SECRETS_STORE CNFS_FNOX_PROVIDER CNFS_SMOKE_TIMEOUT CNFS_LOGIN_USER CNFS_LOGIN_PASSWORD PCM_CONFIG_HOME PCM_CONTAINERS_HOME
   unset CNFS_CONFIG_HOME CNFS_DATA_HOME CNFS_STATE_HOME CNFS_CACHE_HOME
   export HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
   export ANFS_LOG=off ANFS_TABLE=tsv
@@ -1368,3 +1368,100 @@ EOF2
   run --separate-stderr "$CNFS" bootstrap --tenant acme
   [[ "$stderr" == *"next: cnfs smoke --host acme.localhost"* ]]
 }
+
+# A repo of gems one and two (with specs), a CI workflow naming them, and a bundle and mise that
+# record how they were run: bundle prints rspec's or RuboCop's summary, failing for $FAIL_GEM
+gems_repo() {
+  ci_repo
+  local g
+  for g in one two; do
+    mkdir -p "$HOME/repo/$g/spec" "$HOME/repo/$g/lib/$g"
+    touch "$HOME/repo/$g/x-$g.gemspec"
+  done
+  stub mise <<'EOF'
+echo "mise $1 $2 $3" >> "$CALLS"
+shift 3
+exec "$@"
+EOF
+  stub bundle <<'EOF'
+g="${PWD##*/}"
+echo "bundle $* in $g RUBYLIB=${RUBYLIB-unset}" >> "$CALLS"
+rc=0; [[ "$g" != "${FAIL_GEM:-}" ]] || rc=1
+case "$2" in
+  rspec)
+    if [[ $rc -eq 0 ]]; then echo "3 examples, 0 failures"
+    else printf 'rspec ./spec/models/x_spec.rb:12 # X works\n3 examples, 1 failure\n'; fi ;;
+  rubocop)
+    if [[ $rc -eq 0 ]]; then echo "9 files inspected, no offenses detected"
+    else echo "9 files inspected, 2 offenses detected"; fi ;;
+esac
+exit $rc
+EOF
+  export RUBYLIB=/person/checkouts
+}
+
+@test "test runs rspec in the gem you are in, under the CI Ruby, without gem-local's RUBYLIB" {
+  gems_repo
+  cd "$HOME/repo/one/lib"
+  run --separate-stderr "$CNFS" test
+  [ "$status" -eq 0 ]
+  [ "$output" = "one"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"-" ]
+  [ "$(cat "$CALLS")" = "mise exec ruby@4.0.7 --"$'\n'"bundle exec rspec in one RUBYLIB=unset" ]
+  [[ "$stderr" == *"Ruby 4.0.7: one"* ]]
+  [ -f "$XDG_STATE_HOME/cnfs/test/one.rspec.log" ]
+  # In the repo, outside a gem: all of the matrix; --rubocop runs RuboCop too
+  cd "$HOME/repo"
+  : > "$CALLS"
+  run --separate-stderr "$CNFS" test --rubocop
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "one"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"no offenses" ]
+  [ "${lines[1]}" = "two"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"no offenses" ]
+  grep -qx "bundle exec rubocop in two RUBYLIB=unset" "$CALLS"
+  # CNFS_RUBY wins over the workflow's
+  : > "$CALLS"
+  CNFS_RUBY=4.0.6 run --separate-stderr "$CNFS" test two
+  grep -qx "mise exec ruby@4.0.6 --" "$CALLS"
+}
+
+@test "test and lint: a failure is a row, the failed examples and the log on stderr, exit 1" {
+  gems_repo
+  cd "$HOME/repo"
+  FAIL_GEM=two run --separate-stderr "$CNFS" test
+  [ "$status" -eq 1 ]
+  [ "${lines[1]}" = "two"$'\t'"failed"$'\t'"3 examples, 1 failure"$'\t'"-" ]
+  [[ "$stderr" == *"two: rspec failed (~/.local/state/cnfs/test/two.rspec.log)"* ]]
+  [[ "$stderr" == *"rspec ./spec/models/x_spec.rb:12 # X works"* ]]
+  FAIL_GEM=one run --separate-stderr "$CNFS" lint one
+  [ "$status" -eq 1 ]
+  [ "$output" = "one"$'\t'"failed"$'\t'"-"$'\t'"2 offenses" ]
+  ! grep -q 'rspec' <(grep "in one" "$CALLS" | tail -n 1)
+  # bin/rubocop when the gem has one
+  mkdir -p one/bin
+  printf '#!/usr/bin/env bash\necho "bin/rubocop RUBYLIB=${RUBYLIB-unset}" >> "$CALLS"\necho "1 file inspected, no offenses detected"\n' > one/bin/rubocop
+  chmod +x one/bin/rubocop
+  run --separate-stderr "$CNFS" lint one
+  [ "$status" -eq 0 ]
+  grep -qx "bin/rubocop RUBYLIB=unset" "$CALLS"
+}
+
+@test "test takes gems from the repo, else the catalog by name; one that is neither is a usage error" {
+  gems_repo
+  mkdir -p "$HOME/src/appwork-crm/spec" "$HOME/gems"
+  touch "$HOME/src/appwork-crm/appwork-crm.gemspec"
+  ln -s "$HOME/src/appwork-crm" "$HOME/gems/appwork-crm"
+  export RUBY_LOCAL_GEMS_HOME="$HOME/gems"
+  cd "$HOME/repo"
+  run --separate-stderr "$CNFS" test 't*' crm
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "two"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"-" ]
+  [ "${lines[1]}" = "appwork-crm"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"-" ]
+  run "$CNFS" test nope
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"nope names no gem here (one two) nor in the catalog"* ]]
+  # A gem with no spec/ is said, not failed
+  rmdir one/spec
+  run --separate-stderr "$CNFS" test one
+  [ "$status" -eq 0 ]
+  [ "$output" = "one"$'\t'"passed"$'\t'"no spec/"$'\t'"-" ]
+}
+
