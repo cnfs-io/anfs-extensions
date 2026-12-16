@@ -2428,8 +2428,7 @@ EOF2
   grep -qx '    x-two (0.1.1)' two/Gemfile.lock
   grep -qx '      x-one (= 0.1.1)' two/Gemfile.lock
   grep -qx '    rack (3.2.6)' two/Gemfile.lock
-  grep -qx "## 0.1.1 ($(date +%Y-%m-%d))" CHANGELOG.md
-  grep -qx "## Unreleased" CHANGELOG.md
+  [ "$(sed -n '3,7p' CHANGELOG.md)" = "## Unreleased"$'\n\n'"## 0.1.1 ($(date +%Y-%m-%d))"$'\n\n'"- Things." ]
   [ "$(git log -1 --format=%s)" = "release: v0.1.1" ]
   git log -1 --format=%B | grep -qx "Chorus-Item: x-1"
   [ -z "$(git status --porcelain)" ]

@@ -2564,7 +2564,7 @@ end
 log = File.join(root, "CHANGELOG.md")
 edit.(log) do |s|
   if s.match?(/^## \[?#{Regexp.escape(new)}\]?\b/) then s
-  elsif s.match?(/^## Unreleased\s*$/i) then s.sub(/^## Unreleased\s*$/i, "## Unreleased\n\n## #{new} (#{date})")
+  elsif s.match?(/^## Unreleased[ \t]*$/i) then s.sub(/^## Unreleased[ \t]*$/i, "## Unreleased\n\n## #{new} (#{date})")
   elsif (i = s.index(/^## /)) then s.insert(i, "## #{new} (#{date})\n\n")
   else s.rstrip + "\n\n## #{new} (#{date})\n"
   end
