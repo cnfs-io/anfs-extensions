@@ -1526,6 +1526,63 @@ EOF2
   [ "$status" -eq 64 ]
 }
 
+@test "test: Minitest for a test/ with no spec/ (bin/rails test, else rake test), in the same columns and totals" {
+  gems_repo
+  stub bundle <<'EOF2'
+g="${PWD##*/}"
+echo "bundle $* in $g" >> "$CALLS"
+case "$2" in
+  rspec) echo "3 examples, 0 failures, 1 pending" ;;
+  rake) echo "4 runs, 9 assertions, 0 failures, 0 errors, 1 skips" ;;
+esac
+EOF2
+  cd "$HOME/repo"
+  mv two/spec two/test
+  run --separate-stderr "$CNFS" test
+  [ "$status" -eq 0 ]
+  [[ "${lines[1]}" == "two"$'\t'"passed"$'\t'"4 runs, 9 assertions, 0 failures, 0 errors, 1 skips"$'\t'"-"$'\t'* ]]
+  grep -qx "bundle exec rake test in two" "$CALLS"
+  [[ "$stderr" == *"Total: 2 gems, 7 examples, 0 failures, 2 pending, in "* ]]
+  [ -f "$XDG_STATE_HOME/cnfs/test/two.test.log" ]
+  # bin/rails test when there is one; a failure and an error are counted, the failed tests said
+  mkdir -p two/bin
+  printf '#!/usr/bin/env bash\necho "bin/rails $*" >> "$CALLS"\necho "rails test test/models/x_test.rb:7"\necho "4 runs, 9 assertions, 1 failures, 1 errors, 0 skips"\nexit 1\n' > two/bin/rails
+  chmod +x two/bin/rails
+  run --separate-stderr "$CNFS" test two
+  [ "$status" -eq 1 ]
+  grep -qx "bin/rails test" "$CALLS"
+  [[ "$output" == "two"$'\t'"failed"$'\t'"4 runs, 9 assertions, 1 failures, 1 errors, 0 skips"* ]]
+  [[ "$stderr" == *"two: tests failed"* && "$stderr" == *"rails test test/models/x_test.rb:7"* ]]
+  [[ "$stderr" == *"Total: 1 gem, 4 examples, 1 failure, 0 pending, 1 error; 1 failed, in "* ]]
+}
+
+@test "test in a repo of apps (the testbed): its apps, or the app you are in" {
+  ci_repo
+  rm -f "$HOME/repo/.github/workflows/ci.yml"
+  local a
+  for a in chat multi; do
+    mkdir -p "$HOME/repo/$a/config" "$HOME/repo/$a/spec/models"
+    touch "$HOME/repo/$a/Gemfile" "$HOME/repo/$a/config/application.rb"
+  done
+  mkdir -p "$HOME/repo/docs"
+  stub bundle <<'EOF2'
+echo "bundle $* in ${PWD##*/}" >> "$CALLS"
+echo "2 examples, 0 failures"
+EOF2
+  cd "$HOME/repo"
+  run --separate-stderr "$CNFS" test
+  [ "$status" -eq 0 ]
+  [[ "${lines[0]}" == "chat"$'\t'"passed"* && "${lines[1]}" == "multi"$'\t'"passed"* ]]
+  [ "${#lines[@]}" -eq 2 ]
+  cd multi/spec/models
+  : > "$CALLS"
+  run --separate-stderr "$CNFS" test
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "bundle exec rspec in multi" ]
+  run --separate-stderr "$CNFS" test chat
+  [[ "$output" == "chat"$'\t'"passed"* ]]
+}
+
 @test "test takes gems from the repo, else the catalog by name; one that is neither is a usage error" {
   gems_repo
   mkdir -p "$HOME/src/appwork-crm/spec" "$HOME/gems"
@@ -1544,7 +1601,7 @@ EOF2
   rmdir one/spec
   run --separate-stderr "$CNFS" test one
   [ "$status" -eq 0 ]
-  [[ "$output" == "one"$'\t'"passed"$'\t'"no spec/"$'\t'"-"$'\t'[0-9]*.[0-9]s ]]
+  [[ "$output" == "one"$'\t'"passed"$'\t'"no spec/ or test/"$'\t'"-"$'\t'[0-9]*.[0-9]s ]]
 }
 
 

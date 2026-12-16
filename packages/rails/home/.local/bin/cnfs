@@ -309,14 +309,16 @@ fail." \
   --table "GEM:gem STATUS:status SPECS:specs LINT:lint" \
   --example "cnfs ci" \
   --example "cnfs ci 'iam*' cognito"
-cli_cmd test "Run gems' specs here, on the working tree
+cli_cmd test "Run gems' specs or tests here, on the working tree
 
-bundle exec rspec in each gem's dir, under the repo's CI Ruby (ci.yml's RUBY_VERSION, else
-CNFS_RUBY, through mise) and with gem-local's RUBYLIB unset, so the bundle decides what loads:
-GEM STATUS SPECS LINT, as ci. Patterns pick the repo's gems (its CI matrix, else every gem
-dir), else engines in the catalog (gem-local's links); none: the gem you are in, else all of
-them. A gem's output is in CNFS_STATE_HOME/test/<gem>.rspec.log; a failure names the failed
-examples. TIME is the gem's. After the table, the totals: gems, examples, failures, pending,
+In each gem's dir, by its framework: RSpec (bundle exec rspec) with a spec/, else Minitest with
+a test/ (bin/rails test, else bundle exec rake test); under the repo's CI Ruby (ci.yml's
+RUBY_VERSION, else CNFS_RUBY, through mise) and with gem-local's RUBYLIB unset, so the bundle
+decides what loads: GEM STATUS SPECS LINT, as ci (SPECS is Minitest's runs line for it).
+Patterns pick the repo's gems (its CI matrix, else every gem dir; in a repo of apps, as the
+testbed, its apps), else engines in the catalog (gem-local's links); none: the gem or app you
+are in, else all of them. Output in CNFS_STATE_HOME/test/<gem>.rspec.log (.test.log); a
+failure names the failed examples. TIME is the gem's. After the table, the totals: gems, examples, failures, pending,
 RuboCop offenses and the wall time (on stderr when piped; --json: a second line,
 {\"summary\":{...}}). Exit 1 if any fail." \
   --opt "-r --rubocop: Also run RuboCop (bin/rubocop, else bundle exec rubocop)" \
@@ -1766,14 +1768,21 @@ cmd_ci() {
 
 # --- test, lint: a gem's specs and RuboCop, here, on the working tree ---------------------------
 
-# The gem dir $PWD is in, under the repo root $1 (nothing when it is in none)
+# A Rails app of a repo of apps (the testbed's): a Gemfile, config/application.rb, specs or tests
+_is_app_dir() {
+  [[ -f "$1/Gemfile" && -f "$1/config/application.rb" && ( -d "$1/spec" || -d "$1/test" ) ]]
+}
+
+# The gem dir $PWD is in, under the repo root $1, else the repo's app (a dir of the root) it is
+# in (nothing when it is in none)
 _gem_here() {
-  local root="$1" dir="$PWD"
+  local root="$1" dir="$PWD" app=""
   while [[ "$dir" == "$root"/* ]]; do
     compgen -G "$dir/*.gemspec" >/dev/null && { echo "$dir"; return 0; }
+    [[ "$(dirname "$dir")" != "$root" ]] || ! _is_app_dir "$dir" || app="$dir"
     dir="$(dirname "$dir")"
   done
-  return 1
+  [[ -n "$app" ]] && echo "$app"
 }
 
 # The engines gem-local links (RUBY_LOCAL_GEMS_HOME): "<gem name> <dir>", one a line
@@ -1804,6 +1813,13 @@ _pick_gems() {
         dir="${dir%/}"
         compgen -G "$dir/*.gemspec" >/dev/null && names+=("${dir##*/}")
       done
+      # No gems: a repo of apps (the testbed), its apps
+      if [[ ${#names[@]} -eq 0 ]]; then
+        for dir in "$GEMS_ROOT"/*/; do
+          dir="${dir%/}"
+          ! _is_app_dir "$dir" || names+=("${dir##*/}")
+        done
+      fi
     fi
   else
     GEMS_ROOT=""
@@ -1815,7 +1831,7 @@ _pick_gems() {
     elif [[ -z "$GEMS_ROOT" ]] && compgen -G "$PWD/*.gemspec" >/dev/null; then
       GEMS_DIRS=("$PWD")
     else
-      [[ ${#names[@]} -gt 0 ]] || die "no gems here: in a repo of gems, or name them (cnfs ls)"
+      [[ ${#names[@]} -gt 0 ]] || die "no gems or apps here: in a repo of gems or apps, or name them (cnfs ls)"
       for n in "${names[@]}"; do GEMS_DIRS+=("$GEMS_ROOT/$n"); done
     fi
     return 0
@@ -1877,6 +1893,13 @@ _rspec_summary() {
   fi
 }
 
+# Minitest's summary line: "12 runs, 30 assertions, 0 failures, 0 errors, 1 skips", or a note
+_minitest_summary() {
+  local s
+  s="$(grep -E '^[0-9]+ runs?, [0-9]+ assertions?, [0-9]+ failures?, [0-9]+ errors?' "$1" | sed -n '$p' || true)"
+  echo "${s:-no summary (see the log)}"
+}
+
 # RuboCop's: "no offenses" or "3 offenses"
 _rubocop_summary() {
   local s
@@ -1906,10 +1929,8 @@ _test_gem() {
   t0="$(_now_us)"
   mkdir -p "$CNFS_STATE_HOME/test"
   if $specs; then
-    log="$CNFS_STATE_HOME/test/$gem.rspec.log"
-    if [[ ! -d "$dir/spec" ]]; then
-      s="no spec/"
-    else
+    if [[ -d "$dir/spec" ]]; then
+      log="$CNFS_STATE_HOME/test/$gem.rspec.log"
       rc=0
       _in_bundle "$dir" bundle exec rspec > "$log" 2>&1 < /dev/null || rc=$?
       s="$(_rspec_summary "$log")"
@@ -1918,6 +1939,21 @@ _test_gem() {
         warn "$gem: rspec failed ($(anfs_display "$log"))"
         grep -E '^rspec \./' "$log" | head -n 20 >&2 || true
       fi
+    elif [[ -d "$dir/test" ]]; then
+      # Minitest: bin/rails test (an app's, or an engine's), else the Rakefile's test task
+      log="$CNFS_STATE_HOME/test/$gem.test.log"
+      rc=0
+      if [[ -x "$dir/bin/rails" ]]; then _in_bundle "$dir" bin/rails test > "$log" 2>&1 < /dev/null || rc=$?
+      else _in_bundle "$dir" bundle exec rake test > "$log" 2>&1 < /dev/null || rc=$?
+      fi
+      s="$(_minitest_summary "$log")"
+      if [[ $rc -ne 0 ]]; then
+        st=failed
+        warn "$gem: tests failed ($(anfs_display "$log"))"
+        grep -E '^(bin/)?rails test ' "$log" | head -n 20 >&2 || true
+      fi
+    else
+      s="no spec/ or test/"
     fi
   fi
   if $lint; then
@@ -1959,10 +1995,12 @@ _test_totals() {
     gem="${f[0]}" st="${f[1]}" s="${f[2]:-}" l="${f[3]:-}"
     n=$((n + 1))
     [[ "$st" != failed ]] || failed=$((failed + 1))
-    ex=$((ex + $(_count_of "$s" examples?)))
+    # RSpec's examples and pending, Minitest's runs and skips; errors: RSpec's outside examples,
+    # Minitest's
+    ex=$((ex + $(_count_of "$s" examples?) + $(_count_of "$s" 'runs?,')))
     fa=$((fa + $(_count_of "$s" failures?)))
-    pe=$((pe + $(_count_of "$s" pending)))
-    er=$((er + $(_count_of "$s" 'errors? outside')))
+    pe=$((pe + $(_count_of "$s" pending) + $(_count_of "$s" skips?)))
+    er=$((er + $(_count_of "$s" errors?)))
     of=$((of + $(_count_of "$l" offenses?)))
   done <<< "$rows"
   secs="$(( us / 1000000 )).$(printf '%01d' $(( us % 1000000 / 100000 )))"
@@ -1977,7 +2015,7 @@ _test_totals() {
   line="$n gem$( (( n == 1 )) || echo s)"
   if $specs; then
     line+=", $ex example$( (( ex == 1 )) || echo s), $fa failure$( (( fa == 1 )) || echo s), $pe pending"
-    (( er == 0 )) || line+=", $er error$( (( er == 1 )) || echo s) outside examples"
+    (( er == 0 )) || line+=", $er error$( (( er == 1 )) || echo s)"
   fi
   ! $lint || line+=", $of offense$( (( of == 1 )) || echo s)"
   (( failed == 0 )) || line+="; $failed failed"
