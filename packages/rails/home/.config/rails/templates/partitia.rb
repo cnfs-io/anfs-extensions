@@ -742,6 +742,8 @@ def partitia_install
     rails_command "generate #{installer}", abort_on_failure: true
   end
   rails_command "generate partitia:support:telemetry", abort_on_failure: true if partitia_telemetry?
+  # database.yml is wired now: support's boot check holds again
+  ENV.delete("PARTITIA_SUPPORT_INSTALLING")
   partitia_me_page
   partitia_authenticatable
   partitia_actor_wiring
@@ -779,6 +781,10 @@ else
   # Resolved before anything is written: an unknown or unlinked engine, a tenancy clash or an
   # install-order cycle stops here
   partitia_say_resolution
+  # Every step until the installers have wired database.yml boots an app that does not read the
+  # engines' migrations yet (Rails' own installs, then support's installer itself): support's boot
+  # check logs instead of failing it meanwhile
+  ENV["PARTITIA_SUPPORT_INSTALLING"] = "1"
   partitia_add_gems
   partitia_tailwind_gem
   partitia_record_recipe
