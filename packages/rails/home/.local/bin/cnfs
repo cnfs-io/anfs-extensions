@@ -41,6 +41,7 @@ anfs_tool_paths cnfs
 : "${CNFS_RECIPES_PATH:=}"
 : "${CNFS_BIND:=0.0.0.0}"
 : "${CNFS_HOST:=localhost}"
+: "${CNFS_IP_DNS:=sslip.io}"
 : "${CNFS_PORT:=3000}"
 : "${CNFS_SECRETS_STORE:=local}"
 : "${CNFS_FNOX_PROVIDER:=}"
@@ -50,6 +51,7 @@ anfs_tool_paths cnfs
 : "${CNFS_SHOWCASE:=}"
 : "${CNFS_GEMS_URL:=http://localhost:9292}"
 : "${CNFS_GEMS_TIMEOUT:=120}"
+: "${CNFS_RELEASE_AUDIT:=warn}"
 RAILS_TEMPLATES_HOME="$XDG_CONFIG_HOME/rails"
 
 EX_UNAVAIL=69
@@ -339,6 +341,23 @@ CNFS_STATE_HOME/test/<gem>.rubocop.log. Exit 1 if any fail." \
   --table "GEM:gem STATUS:status SPECS:specs LINT:lint TIME:time" \
   --example "cnfs lint" \
   --example "cnfs lint 'c*'"
+cli_cmd audit "Run Brakeman and bundler-audit on gems or apps, here
+
+Brakeman on each gem's app: an engine's through its dummy (test/dummy, else spec/dummy) with the
+engine added (brakeman <dummy> --add-engines-path <engine>), an app's own; a gem with neither
+has no Rails code to scan. Accepted findings are in the gem's config/brakeman.ignore, each
+with a note (brakeman -I writes it). bundler-audit on its Gemfile.lock, the advisory database
+updated once a run (--offline: as it is; .bundler-audit.yml ignores advisories). Gems are
+picked as cnfs test picks them. Both are cnfs's tools (ppm install cnfs/rails), not in the
+gems' bundles. GEM STATUS WARNINGS CVES TIME, then the totals (--summary, --json as cnfs
+test); each finding on stderr, the reports in CNFS_STATE_HOME/audit/. cnfs release runs it
+as CNFS_RELEASE_AUDIT says (off, warn, block). Exit 1 on a finding." \
+  --opt "--offline: Do not update bundler-audit's advisory database" \
+  --opt "--summary: Only the totals, no table (with --json: an object)" \
+  --table "GEM:gem STATUS:status WARNINGS:warnings CVES:cves TIME:time" \
+  --example "cnfs audit  # the gem you are in, else the repo's" \
+  --example "cnfs audit crm 'c*' --offline" \
+  --example "cnfs audit --summary --json"
 cli_group template "The Rails templates in ~/.config/rails"
 cli_cmd "template apply" "Apply a template to the app, or an engine's dummy
 
@@ -492,8 +511,9 @@ Secrets never reach the screen; they go to CNFS_SECRETS_STORE:
          (CNFS_FNOX_PROVIDER picks the provider); cnfs up then runs
          under fnox exec
 
-CNFS_HOST is the host the browser reaches the app and Authentik on: not
-localhost (another machine's browser), the issuer is written to
+CNFS_HOST is the host the browser reaches the app and Authentik on (an IP
+as its sslip.io name: cnfs help tenants). Not localhost (another machine's
+browser), the issuer is written to
 config/partitia_cognito.local.yml too, as Authentik's issuer follows the
 request's host. cnfs services --down unbinds them and removes what it
 stored. Run it again after changing CNFS_HOST or CNFS_PORT.
@@ -514,10 +534,22 @@ answers 404 there. Sign in on a tenant:
   cnfs bootstrap --tenant platform   the platform database (no URL)
   cnfs smoke --login --host acme.localhost
 
-Over an IP (CNFS_HOST=172.31.16.185, for a browser on another machine) a
-subdomain needs wildcard DNS, which is not supported yet: services
-registers no tenant callbacks, and bootstrap --tenant refuses (--url gives
-the address yourself).
+Over an IP (CNFS_HOST=172.31.16.185, for a browser on another machine)
+the app's host is the IP's sslip.io name, 172-31-16-185.sslip.io: sslip.io
+is wildcard DNS, so acme.172-31-16-185.sslip.io resolves to the IP too.
+services registers the tenants' callbacks on it, up serves it (Rails'
+development hosts), bootstrap --tenant acme and smoke use it:
+
+  cnfs smoke --login --host acme.172-31-16-185.sslip.io
+
+Offline (no DNS to reach sslip.io), the same names work from /etc/hosts
+on each machine whose browser signs in, one line per tenant and the apex:
+
+  172.31.16.185  172-31-16-185.sslip.io acme.172-31-16-185.sslip.io
+
+CNFS_IP_DNS names another such service (nip.io); CNFS_IP_DNS=off keeps the
+bare IP, which has no subdomains: services registers no tenant callbacks,
+and bootstrap --tenant refuses (--url gives the address yourself).
 TOPIC
 }
 
@@ -565,12 +597,16 @@ from.
                       on (default localhost; the server's IP for a
                       browser on another machine): services registers
                       the callback and issuer on it, server, smoke and
-                      bootstrap use it
+                      bootstrap use it; an IP as its sslip.io name
+  CNFS_IP_DNS         The wildcard DNS an IP CNFS_HOST is named on (default
+                      sslip.io: 172-31-16-185.sslip.io, its tenants
+                      acme.172-31-16-185.sslip.io); off: the bare IP, no
+                      tenants (cnfs help tenants)
   CNFS_PORT           The first port cnfs up tries (default 3000);
                       services registers
                       http://CNFS_HOST:<it>/<cognito mount>/callback, and
-                      with tenanted on localhost
-                      http://<any subdomain>.localhost:<it>/...
+                      with tenanted
+                      http://<any subdomain>.<the host>:<it>/...
   CNFS_SECRETS_STORE  Where services puts secrets: local (default;
                       config/partitia_<engine>.local.yml, gitignored) or
                       fnox (fnox set, in the app's fnox.toml); gems key's:
@@ -587,6 +623,8 @@ from.
   CNFS_GEMS_URL       The gem server, pcm's cnfs/gemstash (default
                       http://localhost:9292): cnfs gems, its mirror, release
   CNFS_GEMS_TIMEOUT   Seconds cnfs gems up waits for its /health (120)
+  CNFS_RELEASE_AUDIT  What cnfs release does with cnfs audit: off, warn
+                      (default: report, never block) or block
 
 cnfs up runs under fnox exec when the app has a fnox.toml. Through the
 shell function (~/.config/sh/20-tools/cnfs.sh), cnfs cd changes dir, and
@@ -648,6 +686,17 @@ _rails_in() {
 # Nothing listening on the port, on any address (no lsof: Debian lacks it)
 _port_free() {
   ! (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
+# An IPv4 address
+_is_ip() { [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; }
+
+# The host the browser reaches the app on: CNFS_HOST, an IPv4 address as its wildcard DNS name on
+# CNFS_IP_DNS (172.31.16.185: 172-31-16-185.sslip.io, so acme.172-31-16-185.sslip.io, a tenant's,
+# resolves to it too); CNFS_IP_DNS=off keeps the address
+_app_host() {
+  if _is_ip "$CNFS_HOST" && [[ "$CNFS_IP_DNS" != off ]]; then echo "${CNFS_HOST//./-}.${CNFS_IP_DNS#.}"
+  else echo "$CNFS_HOST"; fi
 }
 
 # CNFS_RECIPES_PATH's dirs, one a line, each leading ~/ expanded (the config files expand only
@@ -904,6 +953,12 @@ _app_bundles() {
 _app_under() {
   local app="$1" v
   UNDER=(env -u RUBYLIB)
+  # Rails lets development serve localhost, *.localhost, *.test and IPs; another host (an IP's
+  # sslip.io name), and its tenants' subdomains, are added
+  case "$APP_HOST" in
+    localhost | *.localhost | *.test) ;;
+    *) _is_ip "$APP_HOST" || UNDER+=("RAILS_DEVELOPMENT_HOSTS=${RAILS_DEVELOPMENT_HOSTS:+$RAILS_DEVELOPMENT_HOSTS,}.$APP_HOST") ;;
+  esac
   v="$(_gem_ruby "$app")"
   [[ -z "$v" ]] || ! command -v mise >/dev/null 2>&1 || UNDER+=(mise exec "ruby@$v" --)
   if [[ -f "$app/fnox.toml" ]]; then
@@ -952,8 +1007,8 @@ cmd_up() {
 
   # Already up: say where (the same app twice would fight over its database and pid file)
   if [[ -f "$f" ]] && pid="$(_server_get "$f" pid)" && _pid_alive "$pid"; then
-    anfs_info "$(_app_name "$app") is already up: http://$CNFS_HOST:$(_server_get "$f" port) (pid $pid; cnfs down $(_app_name "$app"))" >&2
-    echo "http://$CNFS_HOST:$(_server_get "$f" port)"
+    anfs_info "$(_app_name "$app") is already up: http://$APP_HOST:$(_server_get "$f" port) (pid $pid; cnfs down $(_app_name "$app"))" >&2
+    echo "http://$APP_HOST:$(_server_get "$f" port)"
     return 0
   fi
   if [[ -z "$port" ]]; then
@@ -965,7 +1020,7 @@ cmd_up() {
   cd "$app"
   _server_cmd "$app" "$port"
   _app_under "$app"
-  anfs_info "$(anfs_display "$app") on http://$CNFS_HOST:$port (bound to $CNFS_BIND)" >&2
+  anfs_info "$(anfs_display "$app") on http://$APP_HOST:$port (bound to $CNFS_BIND)" >&2
   : > "$log"
   local scratch=""
   if ${CLI_OPT[scratch]:-false}; then
@@ -1005,7 +1060,7 @@ cmd_up() {
     *) _server_stop "$f"
        die "$(_app_name "$app") did not answer on port $port within ${CNFS_UP_TIMEOUT:-90}s; stopped ($(anfs_display "$log"))" ;;
   esac
-  echo "http://$CNFS_HOST:$port"
+  echo "http://$APP_HOST:$port"
   _server_next "$app"
 }
 
@@ -1065,7 +1120,7 @@ cmd_ps() {
     pid="$(_server_get "$f" pid)"
     if _pid_alive "$pid"; then st=running; else st=exited; fi
     rows+="$(anfs_row "$(_server_get "$f" name)" "$st" "$(_server_get "$f" port)" "$pid" \
-      "http://$CNFS_HOST:$(_server_get "$f" port)" "$(_server_get "$f" dir)" "$(_server_get "$f" log)" \
+      "http://$APP_HOST:$(_server_get "$f" port)" "$(_server_get "$f" dir)" "$(_server_get "$f" log)" \
       "$(_server_get "$f" started)")"$'\n'
   done
   printf '%s' "$rows" | anfs_table
@@ -2106,6 +2161,175 @@ _test_run() {
 cmd_test() { _test_run true "${CLI_OPT[rubocop]:-false}"; }
 cmd_lint() { _test_run false true; }
 
+# --- audit: Brakeman and bundler-audit -----------------------------------------------------------
+
+# cnfs's own copies (ppm install cnfs/rails), by path: the gem's dir may pick another Ruby
+_audit_tools() {
+  AUDIT_BRAKEMAN="$(command -v brakeman)" ||
+    anfs_fail "$EX_UNAVAIL" "brakeman is not installed (ppm install cnfs/rails)"
+  AUDIT_BUNDLER="$(command -v bundle-audit)" ||
+    anfs_fail "$EX_UNAVAIL" "bundler-audit is not installed (ppm install cnfs/rails)"
+}
+
+# A tool outside any bundle: the gem's own Gemfile and gem-local's RUBYLIB are not its
+_audit_env() {
+  env -u RUBYLIB -u RUBYOPT -u BUNDLE_GEMFILE -u BUNDLE_BIN_PATH "$@"
+}
+
+# Brakeman's JSON report $1 and bundler-audit's $2 (either may be empty) as counts on stdout,
+# "<warnings> <ignored> <errors> <advisories>", and the findings on stderr, prefixed $3: the most
+# severe first, 10 of each kind. An advisory counts once per gem version (a lockfile lists a gem
+# once per platform)
+AUDIT_COUNT='
+require "json"
+b, a, gem = ARGV
+read = ->(f) { f.empty? || !File.size?(f) ? nil : JSON.parse(File.read(f)) }
+show = lambda do |list, &line|
+  list.first(10).each { |x| warn "  #{gem}: #{line.(x)}" }
+  warn "  #{gem}: ... #{list.size - 10} more (#{ENV["AUDIT_REPORTS"]})" if list.size > 10
+end
+br, au = read.(b), read.(a)
+rank = Hash.new(9).merge("High" => 0, "Medium" => 1, "Weak" => 2, "critical" => 0, "high" => 1, "medium" => 2, "low" => 3)
+w = (br ? br["warnings"] : []).sort_by { |x| rank[x["confidence"]] }
+show.(w) { |x| "#{x["warning_type"]} (#{x["confidence"]}) #{x["file"]}:#{x["line"]} #{x["message"]}" }
+r = (au ? au["results"] : []).uniq { |x| [ x["type"], x.dig("gem", "name"), x.dig("gem", "version"), x.dig("advisory", "id"), x["source"] ] }
+r = r.sort_by { |x| rank[x.dig("advisory", "criticality").to_s] }
+show.(r) do |x|
+  next "insecure source #{x["source"]}" unless x["type"] == "unpatched_gem"
+
+  ad = x["advisory"]
+  "#{x.dig("gem", "name")} #{x.dig("gem", "version")} #{ad["cve"] ? "CVE-#{ad["cve"]}" : ad["id"]} (#{ad["criticality"] || "unknown"}) #{ad["title"]}"
+end
+puts [ w.size, br ? br["ignored_warnings"].to_a.size : 0, br ? br["errors"].to_a.size : 0, r.size ].join(" ")
+'
+
+# N thing(s)
+_plural() { if [[ "$1" == 1 ]]; then echo "1 $2"; else echo "$1 $2s"; fi; }
+
+# One gem: Brakeman on its app, bundler-audit on its lockfile; a row (STATUS passed, failed on a
+# finding, error when a tool did not run), and its status
+_audit_gem() {
+  local dir="$1" gem="${1##*/}" st=passed w="-" c="-" t0 app="" d rc counts nw ni ne na
+  t0="$(_now_us)"
+  local out="$CNFS_STATE_HOME/audit" brep="" arep=""
+  mkdir -p "$out"
+  local -a engine=() ignore=()
+  if [[ -f "$dir/config/application.rb" ]]; then
+    app="$dir"
+  else
+    for d in test/dummy spec/dummy; do
+      [[ -f "$dir/$d/config/application.rb" ]] && { app="$dir/$d" engine=(--add-engines-path "$dir"); break; }
+    done
+  fi
+  if [[ -n "$app" ]]; then
+    # An absolute engine path: a relative one is taken from the dummy (.. is test/, not the engine)
+    [[ ! -f "$dir/config/brakeman.ignore" ]] || ignore=(-i "$dir/config/brakeman.ignore")
+    brep="$out/$gem.brakeman.json"
+    rm -f "$brep"
+    rc=0
+    _audit_env "$AUDIT_BRAKEMAN" -q --no-pager --no-exit-on-warn --no-exit-on-error -f json -o "$brep" \
+      ${ignore[@]+"${ignore[@]}"} ${engine[@]+"${engine[@]}"} "$app" > "$out/$gem.brakeman.log" 2>&1 < /dev/null || rc=$?
+    if [[ $rc -ne 0 || ! -s "$brep" ]]; then
+      st=error w="brakeman failed"
+      warn "$gem: brakeman exited $rc ($(anfs_display "$out/$gem.brakeman.log"))"
+      brep=""
+    fi
+  else
+    w="no app or dummy"
+  fi
+  if [[ -f "$dir/Gemfile.lock" ]]; then
+    arep="$out/$gem.bundler-audit.json"
+    rm -f "$arep"
+    rc=0
+    # In the gem's dir: the lockfile's path sources (its gemspec) are read against its Gemfile
+    (cd "$dir" && _audit_env "$AUDIT_BUNDLER" check --no-update -F json -o "$arep") \
+      > "$out/$gem.bundler-audit.log" 2>&1 < /dev/null || rc=$?
+    # 1 with a report: vulnerable; anything else without one: it did not run
+    if [[ ! -s "$arep" ]]; then
+      st=error c="bundler-audit failed"
+      warn "$gem: bundler-audit exited $rc ($(anfs_display "$out/$gem.bundler-audit.log"))"
+      arep=""
+    fi
+  else
+    c="no Gemfile.lock"
+  fi
+  counts="$(AUDIT_REPORTS="$(anfs_display "$out")/$gem.*.json" ruby -e "$AUDIT_COUNT" "$brep" "$arep" "$gem")" || counts="0 0 0 0"
+  read -r nw ni ne na <<< "$counts"
+  if [[ -n "$brep" ]]; then
+    w="$(_plural "$nw" warning)"
+    (( ni == 0 )) || w+=", $ni ignored"
+    (( ne == 0 )) || w+=", $(_plural "$ne" error)"
+  fi
+  [[ -z "$arep" ]] || c="$(_plural "$na" advisory)"
+  c="${c/advisorys/advisories}"
+  [[ "$st" == error ]] || (( nw + na == 0 )) || st=failed
+  anfs_row "$gem" "$st" "$w" "$c" "$(_duration $(( $(_now_us) - t0 )))"
+  [[ "$st" == passed ]]
+}
+
+# The totals of the audit's rows $1 over $2 microseconds, as _test_totals places them; with
+# --summary ($3) stdout's only output (--json: {gems, failed, warnings, ignored, advisories,
+# seconds})
+_audit_totals() {
+  local rows="$1" us="$2" only="${3:-false}" row st w c n=0 failed=0 nw=0 ni=0 na=0 line secs
+  local form="${ANFS_TABLE:-}"
+  local -a f
+  if [[ -z "$form" ]]; then
+    if anfs_json_on; then form=json; elif [[ -t 1 ]]; then form=aligned; else form=tsv; fi
+  fi
+  while IFS= read -r row; do
+    [[ -n "$row" ]] || continue
+    IFS="$ANFS_US" read -ra f <<< "$row" || true
+    st="${f[1]}" w="${f[2]:-}" c="${f[3]:-}"
+    n=$((n + 1))
+    [[ "$st" == passed ]] || failed=$((failed + 1))
+    nw=$((nw + $(_count_of "$w" 'warnings?'))) ni=$((ni + $(_count_of "$w" ignored)))
+    na=$((na + $(_count_of "$c" 'advisor(y|ies)')))
+  done <<< "$rows"
+  secs="$(( us / 1000000 )).$(printf '%01d' $(( us % 1000000 / 100000 )))"
+  if $only && [[ "$form" == json ]]; then
+    printf '{"gems":%d,"failed":%d,"warnings":%d,"ignored":%d,"advisories":%d,"seconds":%s}\n' \
+      "$n" "$failed" "$nw" "$ni" "$na" "$secs"
+    return 0
+  fi
+  line="$(_plural "$n" gem), $(_plural "$nw" warning)"
+  (( ni == 0 )) || line+=" ($ni ignored)"
+  line+=", $(_plural "$na" advisory)"
+  line="${line/advisorys/advisories}"
+  (( failed == 0 )) || line+="; $failed failed"
+  line="Total: $line, in $(_duration "$us")"
+  if $only || [[ "$form" == aligned ]]; then
+    printf '%s\n' "$line"
+  elif ! anfs_quiet; then
+    printf '%s\n' "$line" >&2
+  fi
+}
+
+cmd_audit() {
+  case "$CNFS_RELEASE_AUDIT" in
+    off | warn | block) ;;
+    *) anfs_fail "$CLI_EX_USAGE" "CNFS_RELEASE_AUDIT is off, warn or block, not '$CNFS_RELEASE_AUDIT'" ;;
+  esac
+  _audit_tools
+  local dir row rows="" failed=0 t0 only="${CLI_OPT[summary]:-false}"
+  t0="$(_now_us)"
+  _pick_gems
+  CLI_PATTERNS=()
+  if ! ${CLI_OPT[offline]:-false}; then
+    _audit_env "$AUDIT_BUNDLER" update --quiet > /dev/null 2>&1 < /dev/null ||
+      warn "bundler-audit's advisory database was not updated (offline?): auditing with the one there is"
+  fi
+  local -a names=("${GEMS_DIRS[@]##*/}")
+  anfs_info "Brakeman $("$AUDIT_BRAKEMAN" --version 2>/dev/null | awk '{ print $2 }'), bundler-audit: ${names[*]}" >&2
+  for dir in "${GEMS_DIRS[@]}"; do
+    row="$(_audit_gem "$dir")" || failed=1
+    rows+="$row"$'\n'
+  done
+  $only || printf '%s' "$rows" | anfs_table
+  _audit_totals "$rows" $(( $(_now_us) - t0 )) "$only"
+  [[ $failed -eq 0 ]] || exit 1
+}
+
 # --- gems: the development machine's gem server, pcm's cnfs/gemstash ----------------------------
 
 # By its full name: the cnfs source is inactive on some machines, and pcm finds it only so
@@ -2321,25 +2545,26 @@ _cognito_mount() {
   echo "${m:-/auth}"
 }
 
-# Every tenant's callback (<subdomain>.localhost), as one regex redirect URI: dots escaped
+# Every tenant's callback (<subdomain>.<the app's host>: acme.localhost,
+# acme.172-31-16-185.sslip.io), as one regex redirect URI: dots escaped
 _svc_tenant_redirect_regex() {
-  local mount
+  local mount host="$APP_HOST"
   mount="$(_cognito_mount)"
-  printf 'http://[a-z0-9-]+\\.localhost:%s%s/callback' "$CNFS_PORT" "${mount//./\\.}"
+  printf 'http://[a-z0-9-]+\\.%s:%s%s/callback' "${host//./\\.}" "$CNFS_PORT" "${mount//./\\.}"
 }
 
 _svc_authentik() {
-  local rc=0 args=("slug=$SVC_SLUG" "redirect=http://$CNFS_HOST:$CNFS_PORT$(_cognito_mount)/callback") note=""
-  # Multi-tenant: the apex stays a strict redirect, the tenants' subdomains match the regex. Only
-  # on localhost (*.localhost resolves to loopback); over an IP the tenants need wildcard DNS
-  # (ROADMAP: multi-tenant over an IP), so none are registered
+  local rc=0 args=("slug=$SVC_SLUG" "redirect=http://$APP_HOST:$CNFS_PORT$(_cognito_mount)/callback") note=""
+  # Multi-tenant: the apex stays a strict redirect, the tenants' subdomains match the regex. On a
+  # name: *.localhost resolves to loopback, an IP's sslip.io name (CNFS_IP_DNS) by wildcard DNS; a
+  # bare IP (CNFS_IP_DNS=off) has no subdomains, so none are registered
   if [[ -n "$SVC_TENANTED" ]]; then
-    if [[ "$CNFS_HOST" == localhost ]]; then args+=("redirect_regex=$(_svc_tenant_redirect_regex)")
-    else note="; no tenant callbacks: subdomains of $CNFS_HOST need wildcard DNS (not supported yet)"; fi
+    if ! _is_ip "$APP_HOST"; then args+=("redirect_regex=$(_svc_tenant_redirect_regex)")
+    else note="; no tenant callbacks: an IP has no subdomains (CNFS_IP_DNS is off)"; fi
   fi
   # Not localhost: authentik's issuer follows the request's host, so the app's back channel must
   # use the browser's host too
-  [[ "$CNFS_HOST" == localhost ]] || args+=("host=$CNFS_HOST")
+  [[ "$APP_HOST" == localhost ]] || args+=("host=$APP_HOST")
   if $SVC_DOWN; then
     _svc_pcm unbind authentik "${args[@]}" || rc=$?
     if [[ $rc -eq 0 ]]; then
@@ -2361,7 +2586,7 @@ _svc_authentik() {
   fi
   # The committed config says localhost; another host's issuer goes in the local file (not a
   # secret, so there whatever CNFS_SECRETS_STORE says), and comes out again on localhost
-  if [[ "$CNFS_HOST" != localhost && -n "$issuer" ]]; then
+  if [[ "$APP_HOST" != localhost && -n "$issuer" ]]; then
     where="$(_local_put cognito issuer "$issuer")" || { _svc_row authentik failed "issuer not written to config/partitia_cognito.local.yml"; return 0; }
     SVC_ISSUER="$issuer" note="; issuer in $where$note"
   elif [[ -n "$(_local_delete cognito issuer)" ]]; then
@@ -2727,7 +2952,7 @@ _smoke_login() {
     host="$(sed -E 's|^https?://([^:/]+).*|\1|' <<< "$base")"
     tenant="${host%%.*}"
     if [[ "$host" != *.* ]]; then
-      _smoke_row login fail "a multi-tenant app signs in on a tenant: --host <subdomain>.localhost"
+      _smoke_row login fail "a multi-tenant app signs in on a tenant: --host <subdomain>.$APP_HOST"
       return 0
     fi
   fi
@@ -2768,7 +2993,7 @@ cmd_smoke() {
   SVC_APP="$(_app_arg "${1:-}")"
   # The port cnfs up took for it, else CNFS_PORT
   port="$(_served_port "$SVC_APP")" || port="$CNFS_PORT"
-  [[ -n "$url" ]] || url="http://$CNFS_HOST:$port"
+  [[ -n "$url" ]] || url="http://$APP_HOST:$port"
   url="${url%/}"
   cd "$SVC_APP"
   _need_rails
@@ -2806,7 +3031,7 @@ cmd_smoke() {
     want="$(sed -nE 's|^(https?://[^/]+).*|\1|p' <<< "$issuer")"
     got="$(sed -nE 's|^(https?://[^/]+).*|\1|p' <<< "${location:-}")"
     if $apex && [[ "$code" == 404 ]]; then
-      _smoke_row "$path" ok "404 on the apex: no sign-in there (--host <subdomain>.localhost checks a tenant's)"
+      _smoke_row "$path" ok "404 on the apex: no sign-in there (--host <subdomain>.$APP_HOST checks a tenant's)"
     elif $apex && [[ "$code" == 302 ]]; then
       _smoke_row "$path" fail "302 on the apex, not a 404: a multi-tenant app's apex is no sign-in (partitia-tenanted)"
     elif [[ "$code" == 302 && -n "$want" && "$got" == "$want" ]]; then
@@ -2888,12 +3113,13 @@ cmd_bootstrap() {
   local port
   port="$(_served_port "$SVC_APP")" || port="$CNFS_PORT"
   if [[ -z "$url" ]]; then
-    url="http://$CNFS_HOST:$port"
+    url="http://$APP_HOST:$port"
     if [[ -n "$tenant" && "$tenant" != platform ]]; then
-      # A tenant is a subdomain: *.localhost resolves by itself, an IP has none
-      [[ ! "$CNFS_HOST" =~ ^[0-9.]+$ ]] ||
-        anfs_fail "$CLI_EX_USAGE" "a tenant's address is a subdomain, and $CNFS_HOST is an IP: multi-tenant over an IP needs wildcard DNS (not supported yet); --url gives the address"
-      url="http://$tenant.$CNFS_HOST:$port"
+      # A tenant is a subdomain: *.localhost resolves by itself, an IP's sslip.io name by wildcard
+      # DNS; a bare IP has none
+      ! _is_ip "$APP_HOST" ||
+        anfs_fail "$CLI_EX_USAGE" "a tenant's address is a subdomain, and $APP_HOST is an IP with CNFS_IP_DNS off (sslip.io gives it subdomains); --url gives the address"
+      url="http://$tenant.$APP_HOST:$port"
     fi
   fi
   url="${url%/}"
@@ -2914,7 +3140,7 @@ cmd_bootstrap() {
 # next: after bootstrap: smoke, on the tenant's host when there is one
 _bootstrap_next() {
   if [[ -n "${CLI_OPT[url]:-}" ]]; then anfs_next --err "cnfs smoke --url ${CLI_OPT[url]%/}"
-  elif [[ -n "$1" && "$1" != platform ]]; then anfs_next --err "cnfs smoke --host $1.$CNFS_HOST"
+  elif [[ -n "$1" && "$1" != platform ]]; then anfs_next --err "cnfs smoke --host $1.$APP_HOST"
   else anfs_next --err "cnfs smoke"
   fi
 }
@@ -2981,4 +3207,5 @@ while [[ $# -gt 0 ]]; do
     *) _cnfs_args+=("$1"); shift ;;
   esac
 done
+APP_HOST="$(_app_host)"
 cli_dispatch ${_cnfs_args[@]+"${_cnfs_args[@]}"}

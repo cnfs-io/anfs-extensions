@@ -18,8 +18,8 @@ setup() {
   HOME=$(cd "$BATS_TEST_TMPDIR/home" && pwd -P)
   XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
   XDG_STATE_HOME="$HOME/.local/state" XDG_CACHE_HOME="$HOME/.cache"
-  unset CNFS_APPS_HOME CNFS_BIND CNFS_HOST CNFS_PORT CNFS_CD_FILE ANFS_DEBUG ANFS_JSON
-  unset CNFS_GEMS_URL CNFS_GEMS_TIMEOUT RUBY_LOCAL_GEMS_HOME CNFS_SHOWCASE CNFS_RUBY CNFS_UP_TIMEOUT CNFS_SECRETS_STORE CNFS_FNOX_PROVIDER CNFS_SMOKE_TIMEOUT CNFS_LOGIN_USER CNFS_LOGIN_PASSWORD PCM_CONFIG_HOME PCM_CONTAINERS_HOME
+  unset CNFS_APPS_HOME CNFS_BIND CNFS_HOST CNFS_IP_DNS CNFS_PORT CNFS_CD_FILE ANFS_DEBUG ANFS_JSON
+  unset CNFS_GEMS_URL CNFS_GEMS_TIMEOUT CNFS_RELEASE_AUDIT RUBY_LOCAL_GEMS_HOME CNFS_SHOWCASE CNFS_RUBY CNFS_UP_TIMEOUT CNFS_SECRETS_STORE CNFS_FNOX_PROVIDER CNFS_SMOKE_TIMEOUT CNFS_LOGIN_USER CNFS_LOGIN_PASSWORD PCM_CONFIG_HOME PCM_CONTAINERS_HOME
   unset CNFS_CONFIG_HOME CNFS_DATA_HOME CNFS_STATE_HOME CNFS_CACHE_HOME
   export HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
   export ANFS_LOG=off ANFS_TABLE=tsv
@@ -464,7 +464,7 @@ EOF
   [ "$(cat "$CALLS")" = "bin/dev $HOME/eng/spec/dummy 127.0.0.1 4124" ]
   # The URL it says is the browser's: CNFS_HOST
   CNFS_HOST=172.31.16.185 run "$CNFS" s 4124
-  [[ "$output" == *"on http://172.31.16.185:4124 (bound to 0.0.0.0)"* ]]
+  [[ "$output" == *"on http://172-31-16-185.sslip.io:4124 (bound to 0.0.0.0)"* ]]
 }
 
 @test "server without bin/dev runs rails server; outside an app it fails" {
@@ -889,14 +889,14 @@ EOF
   grep -qxF 'pcm unbind authentik --as cnfs/shop slug=shop redirect=http://localhost:4000/login-here/callback redirect_regex=http://[a-z0-9-]+\.localhost:4000/login-here/callback' "$CALLS"
 }
 
-@test "services on CNFS_HOST: the callback and issuer on that host, the issuer in the app's local yml" {
+@test "services on CNFS_HOST: the callback and issuer on that host (an IP's sslip.io name), the issuer in the app's local yml" {
   services_app
   CNFS_HOST=172.31.16.185 CNFS_PORT=4000 run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
-  grep -qx "pcm bind authentik --as cnfs/shop slug=shop redirect=http://172.31.16.185:4000/login-here/callback host=172.31.16.185" "$CALLS"
-  [ "${lines[0]}" = "authentik"$'\t'"provisioned"$'\t'"http://172.31.16.185:9000/application/o/shop/; issuer in config/partitia_cognito.local.yml" ]
+  grep -qx "pcm bind authentik --as cnfs/shop slug=shop redirect=http://172-31-16-185.sslip.io:4000/login-here/callback host=172-31-16-185.sslip.io" "$CALLS"
+  [ "${lines[0]}" = "authentik"$'\t'"provisioned"$'\t'"http://172-31-16-185.sslip.io:9000/application/o/shop/; issuer in config/partitia_cognito.local.yml" ]
   run ruby -ryaml -e 'p YAML.load_file("config/partitia_cognito.local.yml")'
-  [ "$output" = '{"issuer" => "http://172.31.16.185:9000/application/o/shop/"}' ]
+  [ "$output" = '{"issuer" => "http://172-31-16-185.sslip.io:9000/application/o/shop/"}' ]
   [ "$(grep -cxF '/config/*.local.yml' .gitignore)" -eq 1 ]
   # Back on localhost the local issuer goes, and the app's own config is compared again
   run --separate-stderr "$CNFS" services
@@ -909,19 +909,27 @@ EOF
   printf 'client_id: shop\nissuer: x\n' > config/partitia_cognito.local.yml
   CNFS_HOST=172.31.16.185 run --separate-stderr "$CNFS" services --down
   [ "$status" -eq 0 ]
-  grep -qx "pcm unbind authentik --as cnfs/shop slug=shop redirect=http://172.31.16.185:3000/login-here/callback host=172.31.16.185" "$CALLS"
+  grep -qx "pcm unbind authentik --as cnfs/shop slug=shop redirect=http://172-31-16-185.sslip.io:3000/login-here/callback host=172-31-16-185.sslip.io" "$CALLS"
   [ "${lines[0]}" = "authentik"$'\t'"deprovisioned"$'\t'"slug shop; issuer removed from config/partitia_cognito.local.yml" ]
   run ruby -ryaml -e 'p YAML.load_file("config/partitia_cognito.local.yml")'
   [ "$output" = '{"client_id" => "shop"}' ]
 }
 
-@test "services on an IP registers no tenant callbacks in a multi-tenant app, and says so" {
+@test "services on an IP registers its tenants' callbacks on its sslip.io name; with CNFS_IP_DNS off none, and says so" {
   PROBE='cnfs:engine\tpartitia-cognito\tauthentik\t/x\ncnfs:slug\tshop\ncnfs:cognito\thttp://localhost:9000/application/o/shop/\tshop\ncnfs:tenanted\n'
   services_app
   CNFS_HOST=172.31.16.185 run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
+  grep -qxF 'pcm bind authentik --as cnfs/shop slug=shop redirect=http://172-31-16-185.sslip.io:3000/login-here/callback redirect_regex=http://[a-z0-9-]+\.172-31-16-185\.sslip\.io:3000/login-here/callback host=172-31-16-185.sslip.io' "$CALLS"
+  [[ "${lines[0]}" != *"no tenant callbacks"* ]]
+  # Another wildcard DNS
+  CNFS_HOST=10.0.0.7 CNFS_IP_DNS=nip.io run --separate-stderr "$CNFS" services
+  grep -qxF 'pcm bind authentik --as cnfs/shop slug=shop redirect=http://10-0-0-7.nip.io:3000/login-here/callback redirect_regex=http://[a-z0-9-]+\.10-0-0-7\.nip\.io:3000/login-here/callback host=10-0-0-7.nip.io' "$CALLS"
+  # off: the bare IP, no subdomains
+  CNFS_HOST=172.31.16.185 CNFS_IP_DNS=off run --separate-stderr "$CNFS" services
+  [ "$status" -eq 0 ]
   grep -qx "pcm bind authentik --as cnfs/shop slug=shop redirect=http://172.31.16.185:3000/login-here/callback host=172.31.16.185" "$CALLS"
-  [[ "${lines[0]}" == *"; no tenant callbacks: subdomains of 172.31.16.185 need wildcard DNS (not supported yet)" ]]
+  [[ "${lines[0]}" == *"; no tenant callbacks: an IP has no subdomains (CNFS_IP_DNS is off)" ]]
 }
 
 @test "services puts the DSN in a gitignored local yml, merging, once" {
@@ -1205,7 +1213,7 @@ EOF2
   run env -u ANFS_TABLE "$CNFS" smoke --url http://127.0.0.1:4100/ --json
   [[ "$output" == '[{"check":"/up","status":"ok","detail":"200 from http://127.0.0.1:4100"},'* ]]
   CNFS_HOST=172.31.16.185 run --separate-stderr "$CNFS" smoke --timeout 0
-  [ "${lines[0]}" = "/up"$'\t'"ok"$'\t'"200 from http://172.31.16.185:3000" ]
+  [ "${lines[0]}" = "/up"$'\t'"ok"$'\t'"200 from http://172-31-16-185.sslip.io:3000" ]
 }
 
 @test "smoke fails each check that does not hold, with what to do, and exits 1" {
@@ -1332,6 +1340,12 @@ EOF2
   grep -qx "bin/rails partitia:iam:bootstrap URL=http://localhost:3000 (RAILS_ENV=development)" "$CALLS"
   [[ "$output" == *"LINK_TOKEN=tok3n-sekrit"* ]]
   CNFS_HOST=172.31.16.185 CNFS_PORT=3601 run --separate-stderr "$CNFS" bootstrap
+  grep -qx "bin/rails partitia:iam:bootstrap URL=http://172-31-16-185.sslip.io:3601 (RAILS_ENV=development)" "$CALLS"
+  # A tenant on an IP: its subdomain of the sslip.io name, and smoke next on it
+  CNFS_HOST=172.31.16.185 CNFS_PORT=3601 run --separate-stderr "$CNFS" bootstrap --tenant acme
+  grep -qx "bin/rails partitia:iam:bootstrap TENANT=acme URL=http://acme.172-31-16-185.sslip.io:3601 (RAILS_ENV=development)" "$CALLS"
+  [[ "$stderr" == *"cnfs smoke --host acme.172-31-16-185.sslip.io"* ]]
+  CNFS_HOST=172.31.16.185 CNFS_IP_DNS=off CNFS_PORT=3601 run --separate-stderr "$CNFS" bootstrap
   grep -qx "bin/rails partitia:iam:bootstrap URL=http://172.31.16.185:3601 (RAILS_ENV=development)" "$CALLS"
   run --separate-stderr "$CNFS" bootstrap --tenant acme
   grep -qx "bin/rails partitia:iam:bootstrap TENANT=acme URL=http://acme.localhost:3000 (RAILS_ENV=development)" "$CALLS"
@@ -1342,11 +1356,11 @@ EOF2
   grep -qx "bin/rails partitia:iam:bootstrap TENANT=acme URL=http://acme.example.test:3000 (RAILS_ENV=development)" "$CALLS"
 }
 
-@test "bootstrap refuses a tenant on an IP (no wildcard DNS yet), a bad subdomain and a bad URL" {
+@test "bootstrap refuses a tenant on a bare IP (CNFS_IP_DNS off), a bad subdomain and a bad URL" {
   smoke_app
-  CNFS_HOST=172.31.16.185 run "$CNFS" bootstrap --tenant acme
+  CNFS_HOST=172.31.16.185 CNFS_IP_DNS=off run "$CNFS" bootstrap --tenant acme
   [ "$status" -eq 64 ]
-  [[ "$output" == *"multi-tenant over an IP needs wildcard DNS"* ]]
+  [[ "$output" == *"is an IP with CNFS_IP_DNS off"* ]]
   run "$CNFS" bootstrap --tenant 'Acme!'
   [ "$status" -eq 64 ]
   run "$CNFS" bootstrap --url http://localhost:3000/x
@@ -1428,6 +1442,93 @@ esac
 exit $rc
 EOF
   export RUBYLIB=/person/checkouts
+}
+
+# gems_repo's gems as audit sees them: one an engine (test/dummy, a brakeman.ignore, a lockfile),
+# two neither app nor lockfile; brakeman and bundle-audit stubs that record how they ran and
+# write their JSON reports (FINDINGS=1: a warning in one, and an advisory listed per platform)
+audit_repo() {
+  gems_repo
+  mkdir -p "$HOME/repo/one/test/dummy/config" "$HOME/repo/one/config"
+  touch "$HOME/repo/one/test/dummy/config/application.rb" "$HOME/repo/one/config/brakeman.ignore" "$HOME/repo/one/Gemfile.lock"
+  stub brakeman <<'EOF2'
+[[ "$1" != --version ]] || { echo "brakeman 8.1.1"; exit 0; }
+echo "brakeman $* RUBYLIB=${RUBYLIB-unset} BUNDLE_GEMFILE=${BUNDLE_GEMFILE-unset}" >> "$CALLS"
+o=""; while [[ $# -gt 0 ]]; do [[ "$1" != -o ]] || o="$2"; shift; done
+if [[ -n "${FINDINGS:-}" ]]; then
+  w='[{"warning_type":"Redirect","confidence":"Weak","file":"../../app/controllers/x_controller.rb","line":5,"message":"Possible unprotected redirect"}]'
+else w='[]'; fi
+printf '{"warnings":%s,"ignored_warnings":[{}],"errors":[]}' "$w" > "$o"
+EOF2
+  stub bundle-audit <<'EOF2'
+echo "bundle-audit $* in ${PWD##*/}" >> "$CALLS"
+[[ "$1" == check ]] || exit "${UPDATE_RC:-0}"
+o=""; while [[ $# -gt 0 ]]; do [[ "$1" != -o ]] || o="$2"; shift; done
+if [[ -n "${FINDINGS:-}" ]]; then
+  a='{"type":"unpatched_gem","gem":{"name":"rack","version":"3.2.6"},"advisory":{"id":"CVE-2026-1","cve":"2026-1","criticality":"high","title":"Rack is slow"}}'
+  printf '{"results":[%s,%s]}' "$a" "$a" > "$o"; exit 1
+fi
+printf '{"results":[]}' > "$o"
+EOF2
+  cd "$HOME/repo"
+}
+
+@test "audit: brakeman through the engine's dummy with the engine added, bundler-audit in its dir; rows and totals" {
+  audit_repo
+  run --separate-stderr "$CNFS" audit
+  [ "$status" -eq 0 ]
+  [[ "${lines[0]}" == "one"$'\t'"passed"$'\t'"0 warnings, 1 ignored"$'\t'"0 advisories"$'\t'[0-9]*.[0-9]s ]]
+  [[ "${lines[1]}" == "two"$'\t'"passed"$'\t'"no app or dummy"$'\t'"no Gemfile.lock"$'\t'[0-9]*.[0-9]s ]]
+  [[ "$stderr" == *"Total: 2 gems, 0 warnings (1 ignored), 0 advisories, in "* ]]
+  # The ignore file and an absolute engine path (a relative one is the dummy's), outside any bundle
+  grep -qxF "brakeman -q --no-pager --no-exit-on-warn --no-exit-on-error -f json -o $XDG_STATE_HOME/cnfs/audit/one.brakeman.json -i $HOME/repo/one/config/brakeman.ignore --add-engines-path $HOME/repo/one $HOME/repo/one/test/dummy RUBYLIB=unset BUNDLE_GEMFILE=unset" "$CALLS"
+  grep -qxF "bundle-audit update --quiet in repo" "$CALLS"
+  grep -qxF "bundle-audit check --no-update -F json -o $XDG_STATE_HOME/cnfs/audit/one.bundler-audit.json in one" "$CALLS"
+  [ "$(grep -c '^brakeman' "$CALLS")" -eq 1 ]
+  # --offline: no update; a failed update is a warning, not a stop
+  : > "$CALLS"
+  run --separate-stderr "$CNFS" audit one --offline
+  ! grep -q update "$CALLS"
+  UPDATE_RC=1 run --separate-stderr "$CNFS" audit one
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"advisory database was not updated"* ]]
+}
+
+@test "audit: a finding fails the gem, is listed on stderr (an advisory once), exit 1; --summary and --json" {
+  audit_repo
+  FINDINGS=1 run --separate-stderr "$CNFS" audit one
+  [ "$status" -eq 1 ]
+  [[ "$output" == "one"$'\t'"failed"$'\t'"1 warning, 1 ignored"$'\t'"1 advisory"$'\t'* ]]
+  [[ "$stderr" == *"one: Redirect (Weak) ../../app/controllers/x_controller.rb:5 Possible unprotected redirect"* ]]
+  [[ "$stderr" == *"one: rack 3.2.6 CVE-2026-1 (high) Rack is slow"* ]]
+  [ "$(grep -c 'Rack is slow' <<< "$stderr")" -eq 1 ]
+  [[ "$stderr" == *"Total: 1 gem, 1 warning (1 ignored), 1 advisory; 1 failed, in "* ]]
+  FINDINGS=1 run --separate-stderr "$CNFS" audit --summary
+  [ "$status" -eq 1 ]
+  [[ "$output" == "Total: 2 gems, 1 warning (1 ignored), 1 advisory; 1 failed, in "* ]]
+  FINDINGS=1 ANFS_TABLE= run --separate-stderr "$CNFS" audit --summary --json
+  [[ "$output" =~ ^\{\"gems\":2,\"failed\":1,\"warnings\":1,\"ignored\":1,\"advisories\":1,\"seconds\":[0-9]+\.[0-9]\}$ ]]
+  ANFS_TABLE= run --separate-stderr "$CNFS" audit --json
+  [[ "$output" == '[{"gem":"one","status":"passed","warnings":"0 warnings, 1 ignored","cves":"0 advisories","time":"'* ]]
+}
+
+@test "audit: a tool that fails is an error row; a missing tool or a bad CNFS_RELEASE_AUDIT stops it" {
+  audit_repo
+  stub brakeman <<'EOF2'
+[[ "$1" != --version ]] || exit 0
+echo "parse explosion" >&2; exit 3
+EOF2
+  run --separate-stderr "$CNFS" audit one --offline
+  [ "$status" -eq 1 ]
+  [[ "$output" == "one"$'\t'"error"$'\t'"brakeman failed"$'\t'"0 advisories"$'\t'* ]]
+  [[ "$stderr" == *"one: brakeman exited 3 (~/.local/state/cnfs/audit/one.brakeman.log)"* ]]
+  CNFS_RELEASE_AUDIT=sometimes run --separate-stderr "$CNFS" audit one
+  [ "$status" -eq 64 ]
+  [[ "$stderr" == *"CNFS_RELEASE_AUDIT is off, warn or block, not 'sometimes'"* ]]
+  rm "$BATS_TEST_TMPDIR/bin/brakeman"
+  PATH="$BATS_TEST_TMPDIR/bin:/usr/bin:/bin" run --separate-stderr "$CNFS" audit one
+  [ "$status" -eq 69 ]
+  [[ "$stderr" == *"brakeman is not installed"* ]]
 }
 
 @test "test runs rspec in the gem you are in, under the CI Ruby, without gem-local's RUBYLIB" {
@@ -1674,6 +1775,30 @@ EOF2
   run --separate-stderr "$CNFS" ps
   [ -z "$output" ]
   [[ "$stderr" == *"No server of cnfs's is up"* ]]
+}
+
+@test "up on an IP serves its sslip.io name: the URL, and Rails' development hosts let it and its subdomains in" {
+  web_app
+  cd "$HOME/web"
+  cat > bin/rails <<'EOF2'
+#!/usr/bin/env bash
+[[ "$1" != server ]] || { echo "server RAILS_DEVELOPMENT_HOSTS=${RAILS_DEVELOPMENT_HOSTS-unset}" >> "$CALLS"; exec sleep 30; }
+EOF2
+  CNFS_HOST=172.31.16.185 RAILS_DEVELOPMENT_HOSTS=.example.org run --separate-stderr "$CNFS" up -d
+  [ "$status" -eq 0 ]
+  [ "$output" = "http://172-31-16-185.sslip.io:4310" ]
+  local i
+  for (( i = 0; i < 50; i++ )); do [ -s "$CALLS" ] && break; sleep 0.1; done
+  grep -qx "server RAILS_DEVELOPMENT_HOSTS=.example.org,.172-31-16-185.sslip.io" "$CALLS"
+  CNFS_HOST=172.31.16.185 run "$CNFS" ps
+  [[ "$output" == *$'\t'"http://172-31-16-185.sslip.io:4310"$'\t'* ]]
+  "$CNFS" down
+  # localhost (and a bare IP) need no development host
+  : > "$CALLS"
+  run --separate-stderr "$CNFS" up -d
+  for (( i = 0; i < 50; i++ )); do [ -s "$CALLS" ] && break; sleep 0.1; done
+  grep -qx "server RAILS_DEVELOPMENT_HOSTS=unset" "$CALLS"
+  "$CNFS" down
 }
 
 @test "up -d takes the next port past one its other server holds; a server that dies is said" {
