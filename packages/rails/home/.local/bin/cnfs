@@ -320,10 +320,11 @@ decides what loads: GEM STATUS SPECS LINT, as ci (SPECS is Minitest's runs line 
 Patterns pick the repo's gems (its CI matrix, else every gem dir; in a repo of apps, as the
 testbed, its apps), else engines in the catalog (gem-local's links); none: the gem or app you
 are in, else all of them. Output in CNFS_STATE_HOME/test/<gem>.rspec.log (.test.log); a
-failure names the failed examples. TIME is the gem's. After the table, the totals: gems, examples, failures, pending,
-RuboCop offenses and the wall time (on stderr when piped; --json: a second line,
-{\"summary\":{...}}). Exit 1 if any fail." \
+failure names the failed examples. TIME is the gem's. After the table, the totals: gems,
+examples, failures, pending, RuboCop offenses, wall time (on stderr when piped or --json).
+--summary: the totals alone on stdout (--json: one object, no rows). Exit 1 if any fail." \
   --opt "-r --rubocop: Also run RuboCop (bin/rubocop, else bundle exec rubocop)" \
+  --opt "--summary: Only the totals, no table (with --json: an object)" \
   --table "GEM:gem STATUS:status SPECS:specs LINT:lint TIME:time" \
   --example "cnfs test  # the gem you are in" \
   --example "cnfs test crm gtd -r  # and RuboCop" \
@@ -331,8 +332,9 @@ RuboCop offenses and the wall time (on stderr when piped; --json: a second line,
 cli_cmd lint "Run gems' RuboCop here, on the working tree
 
 bin/rubocop (else bundle exec rubocop) in each gem's dir, as cnfs test runs rspec: the same
-Ruby, gems, table and totals. Output in CNFS_STATE_HOME/test/<gem>.rubocop.log. Exit 1 if any
-fail." \
+Ruby, gems, table and totals (--summary: those alone). Output in
+CNFS_STATE_HOME/test/<gem>.rubocop.log. Exit 1 if any fail." \
+  --opt "--summary: Only the totals, no table (with --json: an object)" \
   --table "GEM:gem STATUS:status SPECS:specs LINT:lint TIME:time" \
   --example "cnfs lint" \
   --example "cnfs lint 'c*'"
@@ -2018,12 +2020,13 @@ _count_of() {
   [[ "$1" =~ ([0-9]+)\ $2 ]] && echo "${BASH_REMATCH[1]}" || echo 0
 }
 
-# The totals of the rows $3 (specs run when $1, lint when $2) over $4 microseconds: a line after
-# the table (stdout on a terminal, else stderr; -q none), or with --json a second line,
-# {"summary":{...}} (examples, failures, pending, errors null when specs did not run, offenses
-# when lint did not)
+# The totals of the rows $3 (specs run when $1, lint when $2) over $4 microseconds. After the
+# table, a text line: stdout on a terminal, else stderr (piped, --json: stdout is the rows' one
+# document; -q none). With --summary ($5 true) they are stdout's only output: the line, or with
+# --json one object {gems, failed, examples, failures, pending, errors, offenses, seconds}
+# (examples to errors null when specs did not run, offenses when lint did not)
 _test_totals() {
-  local specs="$1" lint="$2" rows="$3" us="$4" row gem st s l n=0 failed=0
+  local specs="$1" lint="$2" rows="$3" us="$4" only="${5:-false}" row gem st s l n=0 failed=0
   local ex=0 fa=0 pe=0 er=0 of=0 line secs form="${ANFS_TABLE:-}"
   local -a f
   # The table's form (anfs_table's choice): json, aligned (a terminal) or tsv
@@ -2045,11 +2048,11 @@ _test_totals() {
     of=$((of + $(_count_of "$l" offenses?)))
   done <<< "$rows"
   secs="$(( us / 1000000 )).$(printf '%01d' $(( us % 1000000 / 100000 )))"
-  if [[ "$form" == json ]]; then
+  if $only && [[ "$form" == json ]]; then
     local e=null f2=null p=null r=null o=null
     if $specs; then e=$ex f2=$fa p=$pe r=$er; fi
     ! $lint || o=$of
-    printf '{"summary":{"gems":%d,"failed":%d,"examples":%s,"failures":%s,"pending":%s,"errors":%s,"offenses":%s,"seconds":%s}}\n' \
+    printf '{"gems":%d,"failed":%d,"examples":%s,"failures":%s,"pending":%s,"errors":%s,"offenses":%s,"seconds":%s}\n' \
       "$n" "$failed" "$e" "$f2" "$p" "$r" "$o" "$secs"
     return 0
   fi
@@ -2061,7 +2064,7 @@ _test_totals() {
   ! $lint || line+=", $of offense$( (( of == 1 )) || echo s)"
   (( failed == 0 )) || line+="; $failed failed"
   line="Total: $line, in $(_duration "$us")"
-  if [[ "$form" == aligned ]]; then
+  if $only || [[ "$form" == aligned ]]; then
     printf '%s\n' "$line"
   elif ! anfs_quiet; then
     printf '%s\n' "$line" >&2
@@ -2081,8 +2084,9 @@ _test_run() {
     row="$(_test_gem "$dir" "$specs" "$lint")" || failed=1
     rows+="$row"$'\n'
   done
-  printf '%s' "$rows" | anfs_table
-  _test_totals "$specs" "$lint" "$rows" $(( $(_now_us) - t0 ))
+  local only="${CLI_OPT[summary]:-false}"
+  $only || printf '%s' "$rows" | anfs_table
+  _test_totals "$specs" "$lint" "$rows" $(( $(_now_us) - t0 )) "$only"
   [[ $failed -eq 0 ]] || exit 1
 }
 

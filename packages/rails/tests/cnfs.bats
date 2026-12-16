@@ -1472,7 +1472,7 @@ EOF
   grep -qx "bin/rubocop RUBYLIB=unset" "$CALLS"
 }
 
-@test "test: a TIME column, and the totals after the table (stderr piped, stdout aligned, --json a summary)" {
+@test "test: a TIME column, and the totals after the table (stderr piped or --json, stdout aligned, --summary alone)" {
   gems_repo
   stub bundle <<'EOF2'
 g="${PWD##*/}"
@@ -1504,13 +1504,24 @@ EOF2
   [[ "${lines[0]}" == "GEM "*" STATUS "*" SPECS "*" LINT "*" TIME" ]]
   [[ "${lines[3]}" == "Total: 2 gems, 8 examples, 1 failure, 3 pending; 1 failed, in "* ]]
   [[ "$stderr" != *Total:* ]]
-  # --json: the rows' array (time added), then the summary object
+  # --json: one document, the rows' array (time added); the totals line on stderr
   ANFS_TABLE= run --separate-stderr "$CNFS" test --json
-  [ "${#lines[@]}" -eq 2 ]
+  [ "${#lines[@]}" -eq 1 ]
   [[ "${lines[0]}" == '[{"gem":"one","status":"passed","specs":"3 examples, 0 failures, 1 pending","lint":null,"time":"'* ]]
-  [[ "${lines[1]}" =~ ^\{\"summary\":\{\"gems\":2,\"failed\":1,\"examples\":8,\"failures\":1,\"pending\":3,\"errors\":0,\"offenses\":null,\"seconds\":[0-9]+\.[0-9]\}\}$ ]]
+  [[ "$stderr" == *"Total: 2 gems, 8 examples, 1 failure, 3 pending; 1 failed, in "* ]]
+  # --summary: the totals alone on stdout; with --json one object
+  run --separate-stderr "$CNFS" test --summary
+  [ "$status" -eq 1 ]
+  [ "${#lines[@]}" -eq 1 ]
+  [[ "$output" == "Total: 2 gems, 8 examples, 1 failure, 3 pending; 1 failed, in "* ]]
+  [[ "$stderr" != *Total:* ]]
+  ANFS_TABLE= run --separate-stderr "$CNFS" test --summary --json
+  [ "${#lines[@]}" -eq 1 ]
+  [[ "$output" =~ ^\{\"gems\":2,\"failed\":1,\"examples\":8,\"failures\":1,\"pending\":3,\"errors\":0,\"offenses\":null,\"seconds\":[0-9]+\.[0-9]\}$ ]]
+  ANFS_TABLE= run --separate-stderr "$CNFS" lint --summary --json
+  [[ "$output" =~ \"examples\":null.*\"offenses\":4 ]]
   if command -v ruby >/dev/null 2>&1; then
-    printf '%s\n' "${lines[@]}" | ruby -rjson -e 'STDIN.each_line { |l| JSON.parse(l) }'
+    ANFS_TABLE= "$CNFS" test --json 2>/dev/null | ruby -rjson -e 'exit JSON.parse(STDIN.read).is_a?(Array)'
   fi
 }
 
