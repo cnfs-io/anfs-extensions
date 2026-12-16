@@ -593,7 +593,7 @@ check_repo() {
 EOF
   printf 'PLATFORMS\n  aarch64-linux-gnu\n  arm64-darwin\n  x86_64-linux-gnu\n\n' > "$HOME/eng/good/Gemfile.lock"
   printf 'require_relative "dummy/config/environment"\nrequire "rails/test_help"\n' > "$HOME/eng/good/test/test_helper.rb"
-  printf 'module Partitia\n  module Good\n    class Engine < ::Rails::Engine\n      Partitia::Support.plugins << self\n    end\n  end\nend\n' > "$HOME/eng/good/lib/partitia/good/engine.rb"
+  printf 'module Partitia\n  module Good\n    class Engine < ::Rails::Engine\n      include Partitia::Support::Engine\n    end\n  end\nend\n' > "$HOME/eng/good/lib/partitia/good/engine.rb"
   mkdir -p "$HOME/eng/good/lib/generators/partitia/good/install"
   printf '%s\n' 'insert_into_file "f", "x", after: /y/, force: true' \
     'template "database.yml", "config/database.yml", force: true # §5: stock file only' \
@@ -661,7 +661,7 @@ EOF
   mkdir -p "$d/lib/appwork/chat_room" "$d/lib/generators/appwork/chat_room/install"
   printf '  spec.name = "appwork-chat_room"\n  spec.required_ruby_version = ">= 3.2"\n  spec.metadata["partitia.tenancy"] = "any"\n' > "$d/appwork-chat_room.gemspec"
   cp "$HOME/eng/good/Gemfile.lock" "$d/Gemfile.lock"
-  printf 'module Appwork::ChatRoom\n  class Engine < ::Rails::Engine\n    Partitia::Support.plugins << self\n  end\nend\n' > "$d/lib/appwork/chat_room/engine.rb"
+  printf 'module Appwork::ChatRoom\n  class Engine < ::Rails::Engine\n    include Partitia::Support::Engine\n  end\nend\n' > "$d/lib/appwork/chat_room/engine.rb"
   touch "$d/lib/generators/appwork/chat_room/install/install_generator.rb"
   cd "$HOME/eng"
   run "$CNFS" engine check good chat_room --all
@@ -1925,6 +1925,17 @@ EOF2
   [[ "$output" == *"good"$'\t'"fail"$'\t'"default_scope"$'\t'"app/models/thing.rb"* ]]
   [[ "$output" == *"good"$'\t'"fail"$'\t'"SQLite"* ]]
   [[ "$output" == *"good"$'\t'"fail"$'\t'"§3 migrations registered"* ]]
+  # The old form (nil on an unknown scope) fails with the new one to use; the new one passes
+  printf 'default:\n  adapter: sqlite3\n  migrations_paths: <%%= Partitia::Support.migrations_paths[:primary] %%>\n' > good/test/dummy/config/database.yml
+  run "$CNFS" check good --all
+  [[ "$output" == *"good"$'\t'"fail"$'\t'"§3 migrations registered"$'\t'*"migrations_paths_yaml(:scope)"* ]]
+  printf 'default:\n  adapter: sqlite3\n  migrations_paths: <%%= Partitia::Support.migrations_paths_yaml(:primary) %%>\n' > good/test/dummy/config/database.yml
+  run "$CNFS" check good --all
+  [[ "$output" == *"good"$'\t'"ok"$'\t'"§3 migrations registered"* ]]
+  # An engine still on Partitia::Support.plugins << self is told what replaced it
+  printf 'module Partitia\n  module Good\n    class Engine < ::Rails::Engine\n      Partitia::Support.plugins << self\n    end\n  end\nend\n' > good/lib/partitia/good/engine.rb
+  run "$CNFS" check good
+  [[ "$output" == *"good"$'\t'"fail"$'\t'"§3 registers"$'\t'"engine.rb uses Partitia::Support.plugins << self (gone): include Partitia::Support::Engine"* ]]
   # engine check is check
   run "$CNFS" engine check good
   [ "$status" -eq 1 ]

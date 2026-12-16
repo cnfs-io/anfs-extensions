@@ -1506,11 +1506,13 @@ _check_gem() {
     else
       _check fail "§1 namespace" "lib/$prefix/$name/engine.rb is not in module $mod"
     fi
-    # Every family's engines register with partitia-support (appwork's too)
-    if grep -q 'Partitia::Support.plugins << self' "$engine"; then
+    # Every family's engines keep partitia-support's engine contract (appwork's too)
+    if grep -qE '^[[:space:]]*include[[:space:]]+(::)?Partitia::Support::Engine([[:space:]]|$)' "$engine"; then
       _check ok "§3 registers"
+    elif grep -q 'Partitia::Support.plugins << self' "$engine"; then
+      _check fail "§3 registers" "engine.rb uses Partitia::Support.plugins << self (gone): include Partitia::Support::Engine"
     else
-      _check fail "§3 registers" "engine.rb lacks Partitia::Support.plugins << self"
+      _check fail "§3 registers" "engine.rb lacks include Partitia::Support::Engine"
     fi
     if [[ -f "$dir/lib/generators/$prefix/$name/install/install_generator.rb" ]]; then
       _check ok "§5 install generator" "$prefix:$name:install"
@@ -1553,8 +1555,10 @@ _check_family() {
       _check ok "SQLite"
     fi
     if compgen -G "$dir/db/migrate/*.rb" >/dev/null || compgen -G "$dir/db/global_migrate/*.rb" >/dev/null; then
-      if grep -q 'Partitia::Support.migrations_paths' "$db"; then _check ok "§3 migrations registered"
-      else _check fail "§3 migrations registered" "the dummy's database.yml lacks migrations_paths: Partitia::Support.migrations_paths"; fi
+      if grep -q 'Partitia::Support.migrations_paths_yaml(' "$db"; then _check ok "§3 migrations registered"
+      elif grep -q 'Partitia::Support.migrations_paths\[' "$db"; then
+        _check fail "§3 migrations registered" "the dummy's database.yml reads migrations_paths[:scope] (nil on an unknown scope): migrations_paths_yaml(:scope)"
+      else _check fail "§3 migrations registered" "the dummy's database.yml lacks migrations_paths: <%= Partitia::Support.migrations_paths_yaml(:primary) %>"; fi
     fi
   fi
 }
