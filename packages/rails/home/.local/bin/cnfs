@@ -167,7 +167,7 @@ cli_cmd logs "Show a server's output: what cnfs up -d started" \
   "${_target[@]}" \
   --example "cnfs logs crm" \
   --example "cnfs logs -f"
-cli_group db "An app's or a dummy's development database: reset, migrate, schema"
+cli_group db "An app's development database: reset, migrate, schema"
 _scratch=(--opt "--scratch: On the scratch copy, tmp/cnfs/development.sqlite3 (made from the development database when missing)")
 cli_cmd "db reset" "Drop, create, load the schema, migrate, seed; refuses while open
 
@@ -188,16 +188,18 @@ registry) run on an empty SQLite file, then dumped. No database of yours is open
   --example "cnfs db schema crm"
 
 cli_section Apps
-cli_cmd list "Apps in CNFS_APPS_HOME, and the recipes not made yet
+cli_cmd list "Engines, apps and recipes, by layer: partitia, appwork, apps
 
-APP STATUS RECIPE PATH: STATUS created or not created; RECIPE what the app was made from (as
-its partitia.yml records it), else the <name>.sh or <name>.yml beside it, else a recipe of its
-name in CNFS_RECIPES_PATH. The recipes in CNFS_APPS_HOME and CNFS_RECIPES_PATH are listed
-too." \
+NAME STATUS LAYER RECIPE PATH, one row for each engine in the catalog (gem-local's links;
+LAYER partitia or appwork, STATUS ok, invalid or uncatalogued: cnfs engine list has the
+rest) and each app in CNFS_APPS_HOME and recipe (LAYER apps; STATUS created or not created).
+An app's RECIPE is what it was made from (as its partitia.yml records it), else the
+<name>.sh or <name>.yml beside it, else a recipe of its name in CNFS_RECIPES_PATH. A NAME is
+what the other commands take as a target." \
   --alias ls \
-  --table "APP:app STATUS:status RECIPE:recipe PATH:path" \
-  --example "cnfs list" \
-  --example "cnfs list --status=created" \
+  --table "NAME:name STATUS:status LAYER:layer RECIPE:recipe PATH:path" \
+  --example "cnfs ls --layer appwork" \
+  --example "cnfs list --layer apps --status=created" \
   --example "cnfs ls 'test*' --json"
 cli_cmd path "Print an app's dir, or an engine's dummy (and back)
 
@@ -221,7 +223,7 @@ default is development." \
   --example "cnfs log test" \
   --example "cnfs log p  # production"
 
-cli_section "Engines and CI"
+cli_section "Engines, CI and pass-through"
 cli_group engine "Rails engines: new, the catalog, the contract"
 cli_cmd "engine new" "Create a mountable engine with an RSpec dummy, here
 
@@ -297,6 +299,25 @@ bin/rails app:template with ~/.config/rails/templates/<template>.rb (else <templ
 beside them), in the app you are in. Other options go on to it." \
   --passthrough --arg "template: A template's name (cnfs template list)" \
   --example "cnfs template apply dev"
+_pass=(--passthrough --arg "[target]: An app, or an engine (its dummy, for rails and rake); default: where you are")
+cli_cmd rails "bin/rails in the target's app, under its Ruby and bundle
+
+The target's app (an engine's dummy), under its CI Ruby with gem-local's RUBYLIB unset and
+fnox exec when it has a fnox.toml, as cnfs up runs it. What follows -- goes to bin/rails as
+it is; without --, a first word that names a target is the target." \
+  "${_pass[@]}" \
+  --example "cnfs rails crm -- routes -g deals" \
+  --example "cnfs rails -- runner 'puts Person.count'"
+cli_cmd rake "bin/rake in the target's app, under its Ruby and bundle" \
+  "${_pass[@]}" \
+  --example "cnfs rake crm -- -T partitia"
+cli_cmd bundle "bundle in the target's gem dir, under its Ruby
+
+As cnfs rails, but in the gem's dir: an engine's root, where its Gemfile is." \
+  "${_pass[@]}" \
+  --example "cnfs bundle crm -- exec rspec spec/models" \
+  --example "cnfs bundle -- outdated"
+
 cli_section "Settings and help"
 ! declare -F anfs_config_declare >/dev/null || anfs_config_declare
 cli_standard
@@ -659,8 +680,17 @@ cmd_list() {
     else
       status="not created" path=""
     fi
-    rows+="$(anfs_row "$name" "$status" "$recipe" "$path")"$'\n'
+    rows+="$(anfs_row "$name" "$status" apps "$recipe" "$path")"$'\n'
   done < <(printf '%s\n' "${!names[@]}" | sort)
+
+  # The catalog's engines: partitia's and appwork's, by their gem's prefix
+  local catalog="$RAILS_TEMPLATES_HOME/catalog.rb" engine tenancy tables requires after provides services installer notes dir
+  if [[ -f "$catalog" ]] && command -v ruby >/dev/null 2>&1; then
+    while IFS="$ANFS_US" read -r engine status tenancy tables requires after provides services installer notes dir; do
+      [[ -n "$engine" ]] || continue
+      rows="$(anfs_row "$engine" "$status" "${engine%%-*}" "" "$dir")"$'\n'"$rows"
+    done < <(ruby "$catalog" list 2>/dev/null | sort -r || true)
+  fi
 
   printf '%s' "$rows" | anfs_table
   [[ -n "$rows" ]] || anfs_json_on || warn "no apps or recipes in $(anfs_display "$home")"
@@ -960,6 +990,71 @@ cmd_logs() {
   [[ -n "$log" && -f "$log" ]] || die "$(_app_name "$app") runs in the foreground: its output is in its terminal"
   if ${CLI_OPT[follow]:-false}; then exec tail -n "$n" -F "$log"; fi
   exec tail -n "$n" "$log"
+}
+
+# --- rails, rake, bundle: pass-through in the target's dir -------------------------------------
+
+# Split a pass-through line at its --: the target before it (none or one), the rest after, into
+# PASS_TARGET and PASS_ARGS. Without --, a first word that names a target is the target.
+_pass_split() {
+  PASS_TARGET="" PASS_ARGS=()
+  local -a before=()
+  while [[ $# -gt 0 && "$1" != -- ]]; do before+=("$1"); shift; done
+  if [[ $# -gt 0 ]]; then
+    shift
+    PASS_ARGS=("$@")
+    [[ ${#before[@]} -le 1 ]] || anfs_fail "$CLI_EX_USAGE" "one target before --, not ${before[*]}"
+    PASS_TARGET="${before[0]:-}"
+  else
+    PASS_ARGS=(${before[@]+"${before[@]}"})
+    if [[ ${#PASS_ARGS[@]} -gt 0 && "${PASS_ARGS[0]}" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] &&
+       { [[ -f "$(_apps_home)/${PASS_ARGS[0]}/config/application.rb" ]] || _engine_dir "${PASS_ARGS[0]}" >/dev/null; }; then
+      PASS_TARGET="${PASS_ARGS[0]}"
+      PASS_ARGS=("${PASS_ARGS[@]:1}")
+    fi
+  fi
+}
+
+# The gem dir of a target: an engine by name, an app, else the nearest dir with a Gemfile
+_gem_target() {
+  local dir
+  if [[ -n "$1" ]]; then
+    if dir="$(_engine_dir "$1")"; then echo "$dir"; return 0; fi
+    _app_target "$1"
+    return
+  fi
+  dir="$PWD"
+  while [[ ! -f "$dir/Gemfile" ]]; do
+    [[ "$dir" != / ]] || die "no Gemfile here or above"
+    dir="$(dirname "$dir")"
+  done
+  echo "$dir"
+}
+
+# Run bin/<tool> (else bundle exec <tool>) in app or gem dir $2
+_pass_exec() {
+  local tool="$1" dir="$2"
+  shift 2
+  _app_under "$dir"
+  cd "$dir"
+  if [[ "$tool" == bundle ]]; then exec "${UNDER[@]}" bundle "$@"; fi
+  if [[ -x "bin/$tool" ]]; then exec "${UNDER[@]}" "bin/$tool" "$@"; fi
+  exec "${UNDER[@]}" bundle exec "$tool" "$@"
+}
+
+cmd_rails() {
+  _pass_split "$@"
+  _pass_exec rails "$(_app_target "$PASS_TARGET")" ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
+}
+
+cmd_rake() {
+  _pass_split "$@"
+  _pass_exec rake "$(_app_target "$PASS_TARGET")" ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
+}
+
+cmd_bundle() {
+  _pass_split "$@"
+  _pass_exec bundle "$(_gem_target "$PASS_TARGET")" ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
 }
 
 # --- db: the development database, through partitia-dev's rake tasks ---------------------------

@@ -19,7 +19,7 @@ setup() {
   XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
   XDG_STATE_HOME="$HOME/.local/state" XDG_CACHE_HOME="$HOME/.cache"
   unset CNFS_APPS_HOME CNFS_BIND CNFS_HOST CNFS_PORT CNFS_CD_FILE ANFS_DEBUG ANFS_JSON
-  unset CNFS_RUBY CNFS_UP_TIMEOUT CNFS_SECRETS_STORE CNFS_FNOX_PROVIDER CNFS_SMOKE_TIMEOUT CNFS_LOGIN_USER CNFS_LOGIN_PASSWORD PCM_CONFIG_HOME PCM_CONTAINERS_HOME
+  unset RUBY_LOCAL_GEMS_HOME CNFS_RUBY CNFS_UP_TIMEOUT CNFS_SECRETS_STORE CNFS_FNOX_PROVIDER CNFS_SMOKE_TIMEOUT CNFS_LOGIN_USER CNFS_LOGIN_PASSWORD PCM_CONFIG_HOME PCM_CONTAINERS_HOME
   unset CNFS_CONFIG_HOME CNFS_DATA_HOME CNFS_STATE_HOME CNFS_CACHE_HOME
   export HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
   export ANFS_LOG=off ANFS_TABLE=tsv
@@ -57,7 +57,7 @@ engine() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"An app, from new to signed in:"* ]]
   [[ "$output" == *"1. new "* && "$output" == *"2. services "* && "$output" == *"5. smoke "* ]]
-  [[ "$output" == *"Engines and CI:"* ]]
+  [[ "$output" == *"Engines, CI and pass-through:"* ]]
   [[ "$output" == *$'\n  engine '* && "$output" == *$'\n  template '* ]]
   [[ "$output" == *"services"* && "$output" == *"smoke"* ]]
   run "$CNFS" engine -h
@@ -307,13 +307,13 @@ EOF
   export CNFS_APPS_HOME="$HOME/apps"
   run "$CNFS" ls
   [ "$status" -eq 0 ]
-  [ "${lines[0]}" = "demo"$'\t'"created"$'\t'"-"$'\t'"~/apps/demo" ]
-  [ "${lines[1]}" = "dust"$'\t'"not created"$'\t'"~/apps/dust.sh"$'\t'"-" ]
-  [ "${lines[2]}" = "multi"$'\t'"not created"$'\t'"~/apps/multi.yml"$'\t'"-" ]
-  [ "${lines[3]}" = "single"$'\t'"created"$'\t'"~/apps/single.yml"$'\t'"~/apps/single" ]
+  [ "${lines[0]}" = "demo"$'\t'"created"$'\t'"apps"$'\t'"-"$'\t'"~/apps/demo" ]
+  [ "${lines[1]}" = "dust"$'\t'"not created"$'\t'"apps"$'\t'"~/apps/dust.sh"$'\t'"-" ]
+  [ "${lines[2]}" = "multi"$'\t'"not created"$'\t'"apps"$'\t'"~/apps/multi.yml"$'\t'"-" ]
+  [ "${lines[3]}" = "single"$'\t'"created"$'\t'"apps"$'\t'"~/apps/single.yml"$'\t'"~/apps/single" ]
   [ "${#lines[@]}" -eq 4 ]
   run env -u ANFS_TABLE "$CNFS" list --json
-  [[ "$output" == '[{"app":"demo","status":"created","recipe":null,'* ]]
+  [[ "$output" == '[{"name":"demo","status":"created","layer":"apps","recipe":null,'* ]]
   CNFS_APPS_HOME="$HOME/apps/notes" run "$CNFS" list
   [[ "$output" == *"no apps or recipes in ~/apps/notes"* ]]
 }
@@ -326,10 +326,10 @@ EOF
   run "$CNFS" list 'd*' 'm*'
   [ "${#lines[@]}" -eq 2 ]
   [[ "${lines[0]}" == demo$'\t'* && "${lines[1]}" == multi$'\t'* ]]
-  run "$CNFS" list --status=created --sort=-app --columns=app,path
+  run "$CNFS" list --status=created --sort=-name --columns=name,path
   [ "$output" = "single"$'\t'"~/apps/single"$'\n'"demo"$'\t'"~/apps/demo" ]
   run "$CNFS" list --status='^created'
-  [ "$output" = "multi"$'\t'"not created"$'\t'"~/apps/multi.yml"$'\t'"-" ]
+  [ "$output" = "multi"$'\t'"not created"$'\t'"apps"$'\t'"~/apps/multi.yml"$'\t'"-" ]
   run "$CNFS" list --bogus=x
   [ "$status" -eq 64 ]
   ANFS_TABLE=aligned CLICOLOR_FORCE=1 run "$CNFS" list demo
@@ -365,9 +365,9 @@ EOF
   echo "config: {}" > "$HOME/apps/three.yml"
   CNFS_APPS_HOME="$HOME/apps" run "$CNFS" ls
   [ "$status" -eq 0 ]
-  [ "${lines[0]}" = "one"$'\t'"created"$'\t'"~/.config/rails/recipes/multi.yml"$'\t'"~/apps/one" ]
-  [ "${lines[1]}" = "three"$'\t'"created"$'\t'"~/apps/three.yml"$'\t'"~/apps/three" ]
-  [ "${lines[2]}" = "two"$'\t'"created"$'\t'"gone"$'\t'"~/apps/two" ]
+  [ "${lines[0]}" = "one"$'\t'"created"$'\t'"apps"$'\t'"~/.config/rails/recipes/multi.yml"$'\t'"~/apps/one" ]
+  [ "${lines[1]}" = "three"$'\t'"created"$'\t'"apps"$'\t'"~/apps/three.yml"$'\t'"~/apps/three" ]
+  [ "${lines[2]}" = "two"$'\t'"created"$'\t'"apps"$'\t'"gone"$'\t'"~/apps/two" ]
 }
 
 # The shipped recipes over partitia.yml, merged as the templates merge them (lib.rb's config_x),
@@ -780,7 +780,7 @@ catalog_home() {
   [[ "$output" == *"(there are: single sink multi)"* ]]
   # list shows the path's recipes not made yet; completion offers them
   run "$CNFS" list
-  [[ "$output" == *"sink"$'\t'"not created"$'\t'"~/tb/recipes/sink.yml"* ]]
+  [[ "$output" == *"sink"$'\t'"not created"$'\t'"apps"$'\t'"~/tb/recipes/sink.yml"* ]]
   # Unset: as before
   unset CNFS_RECIPES_PATH
   run "$CNFS" new single five
@@ -1643,4 +1643,66 @@ EOF2
   run "$CNFS" db reset
   [ "$status" -eq 69 ]
   [[ "$output" == *"partitia-dev is not in web's bundle"* ]]
+}
+
+@test "ls lists the catalog's engines by layer beside the apps; --layer filters" {
+  command -v ruby >/dev/null || skip "no ruby"
+  catalog_home
+  mkdir -p "$HOME/apps/demo/config"
+  touch "$HOME/apps/demo/config/application.rb"
+  export CNFS_APPS_HOME="$HOME/apps"
+  run "$CNFS" ls
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 5 ]
+  [ "${lines[0]}" = "appwork-odd"$'\t'"uncatalogued"$'\t'"appwork"$'\t'"-"$'\t'"~/src/appwork-odd" ]
+  [ "${lines[4]}" = "demo"$'\t'"created"$'\t'"apps"$'\t'"-"$'\t'"~/apps/demo" ]
+  run "$CNFS" ls --layer partitia --columns=name
+  [ "$output" = "partitia-support"$'\n'"partitia-tenanted" ]
+  run "$CNFS" ls --layer=apps --columns=name
+  [ "$output" = "demo" ]
+}
+
+# An engine "eng" in the catalog with a dummy; bin/rails, bin/rake and bundle record where they ran
+pass_engine() {
+  engine
+  mkdir -p "$HOME/eng/spec/dummy/bin" "$HOME/gems"
+  touch "$HOME/eng/appwork-eng.gemspec" "$HOME/eng/Gemfile"
+  ln -s "$HOME/eng" "$HOME/gems/appwork-eng"
+  export RUBY_LOCAL_GEMS_HOME="$HOME/gems" RUBYLIB=/person
+  local t
+  for t in rails rake; do
+    printf '#!/usr/bin/env bash\necho "bin/%s $* in $PWD RUBYLIB=${RUBYLIB-unset}" >> "$CALLS"\n' "$t" > "$HOME/eng/spec/dummy/bin/$t"
+    chmod +x "$HOME/eng/spec/dummy/bin/$t"
+  done
+  stub bundle <<'EOF2'
+echo "bundle $* in $PWD RUBYLIB=${RUBYLIB-unset}" >> "$CALLS"
+EOF2
+}
+
+@test "rails, rake and bundle pass through in the target's dummy or gem dir, RUBYLIB unset" {
+  pass_engine
+  cd "$HOME"
+  run "$CNFS" rails eng -- routes -g x
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "bin/rails routes -g x in $HOME/eng/spec/dummy RUBYLIB=unset" ]
+  : > "$CALLS"
+  run "$CNFS" rake eng -- -T
+  [ "$(cat "$CALLS")" = "bin/rake -T in $HOME/eng/spec/dummy RUBYLIB=unset" ]
+  : > "$CALLS"
+  run "$CNFS" bundle appwork-eng -- exec rspec --tag x
+  [ "$(cat "$CALLS")" = "bundle exec rspec --tag x in $HOME/eng RUBYLIB=unset" ]
+  # Without a target: where you are; without --, a first word that names one is it
+  cd "$HOME/eng/lib/eng"
+  : > "$CALLS"
+  run "$CNFS" rails -- about
+  [ "$(cat "$CALLS")" = "bin/rails about in $HOME/eng/spec/dummy RUBYLIB=unset" ]
+  : > "$CALLS"
+  run "$CNFS" bundle outdated
+  [ "$(cat "$CALLS")" = "bundle outdated in $HOME/eng RUBYLIB=unset" ]
+  : > "$CALLS"
+  cd "$HOME"
+  run "$CNFS" rails eng db:migrate
+  [ "$(cat "$CALLS")" = "bin/rails db:migrate in $HOME/eng/spec/dummy RUBYLIB=unset" ]
+  run "$CNFS" rails eng other -- x
+  [ "$status" -eq 64 ]
 }
