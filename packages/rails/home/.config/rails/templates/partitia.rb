@@ -31,6 +31,8 @@
 # ApplicationController resolves the signed-in principal on every request (the shell's user menu
 # and engines' screens read it); with appwork-chatter too, chatter's seams are wired to it. A
 # recipe's `seeds:` file is copied to db/seeds/ and loaded by db/seeds.rb, and db:seed runs.
+# The app is RuboCop clean as generated: RubyUI's vendored components are excluded in its
+# .rubocop.yml, and what the installers leave out of omakase's style is put right.
 
 # Guard check if this template was invoked by the main template or on CLI with -m
 unless defined?(tpl)
@@ -157,13 +159,41 @@ def partitia_seed_tenants
 
     #{marker} (the recipe's; http://<subdomain>.localhost:3000)
     Partitia::Tenanted.provision_platform!(owner_email: "owner@example.test")
-    #{partitia_tenants.inspect}.each do |subdomain|
+    [ #{partitia_tenants.map(&:inspect).join(", ")} ].each do |subdomain|
       Partitia::Tenanted::Tenant.find_or_create_by!(subdomain: subdomain) do |tenant|
         tenant.name = subdomain.capitalize
         tenant.owner_email = "owner@\#{subdomain}.test"
       end
     end
   RUBY
+end
+
+PARTITIA_RUBOCOP_MARKER = "# cnfs new: RubyUI's components are vendored"
+
+# RuboCop clean as generated (the app's rubocop-rails-omakase): RubyUI's components
+# (app/components/ruby_ui, ruby_ui:component's copies, kept as generated so a regeneration diffs
+# cleanly) are excluded in .rubocop.yml, and the blank line partitia:tenanted:install leaves at
+# the top of development.rb's configure block goes
+def partitia_rubocop
+  rubocop = File.join(destination_root, ".rubocop.yml")
+  if File.directory?(File.join(destination_root, "app/components/ruby_ui")) && File.exist?(rubocop) &&
+     !File.read(rubocop).include?(PARTITIA_RUBOCOP_MARKER)
+    append_to_file ".rubocop.yml", <<~YAML
+
+      #{PARTITIA_RUBOCOP_MARKER} (ruby_ui:component's copies, not omakase-clean); leave them as
+      # generated
+      inherit_mode:
+        merge:
+          - Exclude
+      AllCops:
+        Exclude:
+          - "app/components/ruby_ui/**/*"
+    YAML
+  end
+  development = File.join(destination_root, "config/environments/development.rb")
+  return unless File.exist?(development) && File.read(development).match?(/configure do\n\n/)
+
+  gsub_file "config/environments/development.rb", /(Rails\.application\.configure do\n)\n+/, "\\1"
 end
 
 # The recipe's demo data (templates.partitia.seeds: a Ruby file beside the recipe), as the app's
@@ -696,6 +726,7 @@ def partitia_install
   rails_command "db:prepare", abort_on_failure: true
   partitia_seed_tenants if partitia_has?("tenanted") && partitia_tenants.any?
   partitia_seed_recipe
+  partitia_rubocop
   rails_command "db:seed", abort_on_failure: true if partitia_seeded?
   partitia_first_sign_in_note
 end
