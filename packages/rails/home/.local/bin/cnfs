@@ -2565,8 +2565,9 @@ cmd_services() {
 SMOKE_PROBE='
 slug = Rails.application.class.module_parent_name.underscore.dasherize.gsub(/[^a-z0-9_-]/, "-")
 puts ["cnfs:slug", slug].join("\t")
-if defined?(Partitia::Telemetry::Config)
-  t = Partitia::Telemetry::Config.new
+telemetry = [ "Partitia::Support::Telemetry::Config", "Partitia::Telemetry::Config" ].find { |c| Object.const_defined?(c) rescue false }
+if telemetry
+  t = Object.const_get(telemetry).new
   puts ["cnfs:service", (t.sdk_service_name || ENV["OTEL_SERVICE_NAME"]).to_s].join("\t")
   puts ["cnfs:errors", t.error_reporting? && defined?(Sentry) && Sentry.initialized? ? "on" : "off"].join("\t")
 end
@@ -2844,7 +2845,7 @@ cmd_smoke() {
   # A trace for the service: the app's spans from the requests above
   local trace="" trace_state=wait trace_row=""
   if [[ -z "$SMOKE_SERVICE" ]]; then
-    trace_state=done trace_row="fail${ANFS_US}no service.name (partitia-telemetry is not in the app)"
+    trace_state=done trace_row="fail${ANFS_US}no service.name (partitia:support:telemetry is not installed in the app)"
   fi
 
   # Poll both until they land or time runs out

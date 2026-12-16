@@ -16,7 +16,6 @@ class CatalogTest < Minitest::Test
   ENGINES = {
     "partitia-support" => { "tenancy" => "any", "install_after" => "partitia-tenanted", installer: true },
     "partitia-dev" => { "tenancy" => "any", "groups" => "development test" },
-    "partitia-telemetry" => { "tenancy" => "any", "requires" => "partitia-support", installer: true },
     "partitia-tenanted" => { "tenancy" => "multi", "requires" => "partitia-support", "provides" => "tenancy",
                              "tables" => "global", installer: true },
     "partitia-iam" => { "tenancy" => "any", "requires" => "partitia-support", "tables" => "tenant", installer: true },
@@ -87,14 +86,14 @@ class CatalogTest < Minitest::Test
 
   # The shipped single and multi recipes name every engine: nothing added, D3's order
   def test_single_and_multi_resolve_as_before
-    r = catalog.resolve(%w[support dev telemetry iam cognito])
+    r = catalog.resolve(%w[support dev iam cognito])
     assert_equal "single", r.tenancy
     assert_empty r.added
-    assert_equal %w[partitia-support partitia-dev partitia-telemetry partitia-iam partitia-cognito], names(r.order)
-    r = catalog.resolve(%w[tenanted support dev telemetry iam cognito])
+    assert_equal %w[partitia-support partitia-dev partitia-iam partitia-cognito], names(r.order)
+    r = catalog.resolve(%w[tenanted support dev iam cognito])
     assert_equal "multi", r.tenancy
-    assert_equal %w[partitia:tenanted:install partitia:support:install partitia:telemetry:install
-                    partitia:iam:install partitia:cognito:install], r.installers
+    assert_equal %w[partitia:tenanted:install partitia:support:install partitia:iam:install
+                    partitia:cognito:install], r.installers
   end
 
   def test_requirements_are_added_transitively_after_what_was_asked

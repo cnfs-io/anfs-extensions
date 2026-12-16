@@ -6,7 +6,8 @@
 #
 #   templates:
 #     partitia:
-#       engines: [support, dev, telemetry, iam, cognito]   # + tenanted for multi
+#       engines: [support, dev, iam, cognito]   # + tenanted for multi
+#       telemetry: false                         # optional: no partitia:support:telemetry
 #       tenancy: multi                                     # optional: single or multi
 #       tenants: [acme]                                    # demo tenants (with tenanted)
 #       layout: erb                                        # with ui: phlex (default) or erb
@@ -41,10 +42,18 @@ require Pathname.new(ENV.fetch("XDG_CONFIG_HOME", "#{Dir.home}/.config")).join("
 
 set_template(__FILE__, self)
 
+# telemetry (partitia-telemetry) is partitia-support's now (support D7): a recipe or an app's
+# partitia.yml that still names it asks for support, whose telemetry installer runs anyway
+RETIRED_ENGINES = %w[telemetry partitia-telemetry].freeze
+
 # The engines the recipe asks for, as it names them
 def partitia_engines
-  @partitia_engines ||= Array(tpl.config[:engines]).map(&:to_s)
+  @partitia_engines ||= Array(tpl.config[:engines]).map { |e| RETIRED_ENGINES.include?(e.to_s) ? "support" : e.to_s }.uniq
 end
+
+# Telemetry (partitia:support:telemetry: the OTel SDK, the OTLP exporter, the instrumentation and
+# Sentry/GlitchTip) is installed with support unless the recipe says `telemetry: false`
+def partitia_telemetry? = tpl.config[:telemetry] != false && partitia_has?("support")
 
 # single or multi when the recipe says; else the catalog infers it (multi with tenanted)
 def partitia_tenancy
@@ -112,6 +121,7 @@ def partitia_record_recipe
   section["tenants"] = partitia_tenants unless partitia_tenants.empty?
   section["layout"] = partitia_layout_kind if tpl.config[:layout]
   section["seeds"] = partitia_seeds if partitia_seeds
+  section["telemetry"] = false if tpl.config[:telemetry] == false
   doc = { "recipe" => recipe, "templates" => { "partitia" => section } }.compact
   create_file "partitia.yml", <<~YAML
     # The recipe this app was made from (cnfs new). The Rails templates in ~/.config/rails read
@@ -677,6 +687,7 @@ def partitia_install
   partitia_resolution.installers.each do |installer|
     rails_command "generate #{installer}", abort_on_failure: true
   end
+  rails_command "generate partitia:support:telemetry", abort_on_failure: true if partitia_telemetry?
   partitia_me_page
   partitia_authenticatable
   partitia_ui_wiring
@@ -694,7 +705,7 @@ def partitia_say_resolution
   r = partitia_resolution
   say_status :engines, "#{r.tenancy}-tenant: #{r.engines.join(', ')}", :green
   r.added.each { |e| say_status :added, "#{e.name} (#{r.reasons[e.name]})", :green }
-  say_status :order, r.installers.join(", "), :green
+  say_status :order, (r.installers + (partitia_telemetry? ? %w[partitia:support:telemetry] : [])).join(", "), :green
 end
 
 # Read now: other templates' after_bundle blocks change tpl before this one's runs

@@ -423,19 +423,19 @@ recipe_config() {
   CNFS_RECIPE="$RAILS_SRC/recipes/single.yml" run recipe_config
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "strict=true templates=dev,partitia" ]
-  [ "${lines[1]}" = "engines=support,dev,telemetry,iam,cognito,ui" ]
+  [ "${lines[1]}" = "engines=support,dev,iam,cognito,ui" ]
   [ "${lines[2]}" = "tenants=" ]
   [ "${lines[3]}" = "dev asks=" ]
   CNFS_RECIPE="$RAILS_SRC/recipes/multi.yml" run recipe_config
   [ "${lines[0]}" = "strict=true templates=dev,partitia" ]
-  [ "${lines[1]}" = "engines=tenanted,support,dev,telemetry,iam,cognito,ui" ]
+  [ "${lines[1]}" = "engines=tenanted,support,dev,iam,cognito,ui" ]
   [ "${lines[2]}" = "tenants=acme" ]
   [ "${lines[3]}" = "dev asks=" ]
   # The recipe wins over the app's recorded partitia.yml; <name>.yml beside the app over both
   printf 'recipe: x\ntemplates:\n  partitia:\n    engines: [support]\n' > "$HOME/apps/app/partitia.yml"
   CNFS_RECIPE="$RAILS_SRC/recipes/multi.yml" run recipe_config
   [ "$status" -eq 0 ]
-  [ "${lines[1]}" = "engines=tenanted,support,dev,telemetry,iam,cognito,ui" ]
+  [ "${lines[1]}" = "engines=tenanted,support,dev,iam,cognito,ui" ]
   CNFS_RECIPE="" run recipe_config
   [ "${lines[1]}" = "engines=support" ]
   printf 'templates:\n  partitia:\n    engines: [iam]\n' > "$HOME/apps/app.yml"
