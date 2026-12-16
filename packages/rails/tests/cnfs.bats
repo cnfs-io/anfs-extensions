@@ -19,7 +19,7 @@ setup() {
   XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
   XDG_STATE_HOME="$HOME/.local/state" XDG_CACHE_HOME="$HOME/.cache"
   unset CNFS_APPS_HOME CNFS_BIND CNFS_HOST CNFS_PORT CNFS_CD_FILE ANFS_DEBUG ANFS_JSON
-  unset RUBY_LOCAL_GEMS_HOME CNFS_SHOWCASE CNFS_RUBY CNFS_UP_TIMEOUT CNFS_SECRETS_STORE CNFS_FNOX_PROVIDER CNFS_SMOKE_TIMEOUT CNFS_LOGIN_USER CNFS_LOGIN_PASSWORD PCM_CONFIG_HOME PCM_CONTAINERS_HOME
+  unset CNFS_GEMS_URL CNFS_GEMS_TIMEOUT RUBY_LOCAL_GEMS_HOME CNFS_SHOWCASE CNFS_RUBY CNFS_UP_TIMEOUT CNFS_SECRETS_STORE CNFS_FNOX_PROVIDER CNFS_SMOKE_TIMEOUT CNFS_LOGIN_USER CNFS_LOGIN_PASSWORD PCM_CONFIG_HOME PCM_CONTAINERS_HOME
   unset CNFS_CONFIG_HOME CNFS_DATA_HOME CNFS_STATE_HOME CNFS_CACHE_HOME
   export HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
   export ANFS_LOG=off ANFS_TABLE=tsv
@@ -57,7 +57,7 @@ engine() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"An app, from new to signed in:"* ]]
   [[ "$output" == *"1. new "* && "$output" == *"2. services "* && "$output" == *"5. smoke "* ]]
-  [[ "$output" == *"Engines, CI and pass-through:"* ]]
+  [[ "$output" == *"Engines, CI, pass-through, the gem server, settings:"* ]]
   [[ "$output" == *$'\n  engine '* && "$output" == *$'\n  template '* ]]
   [[ "$output" == *"services"* && "$output" == *"smoke"* ]]
   run "$CNFS" engine -h
@@ -2012,4 +2012,137 @@ EOF2
   run "$CNFS" cd
   [ "$status" -eq 0 ]
   [ "$output" = "$HOME/eng/spec/dummy" ]
+}
+
+# pcm, curl and bundle for cnfs gems: pcm up makes gemstash healthy (curl answers its /health),
+# down stops it; bundle keeps the global mirror in a file; gemstash authorize prints a key
+gems_stubs() {
+  stub pcm <<'EOF'
+echo "pcm $*" >> "$CALLS"
+case "$1" in
+  up) [[ -z "${PCM_UP_FAILS:-}" ]] || exit 1; touch "$HOME/.healthy" ;;
+  down) rm -f "$HOME/.healthy" ;;
+  ls) if [[ -f "$HOME/.healthy" ]]; then s=running; else s=inactive; fi
+      printf '[{"container":"stack/postgres","status":"running"},{"container":"cnfs/gemstash","status":"%s","version":"0.1.0"}]\n' "$s" ;;
+  exec) echo "Your new key is: s3cr3tk3y0123456789" ;;
+esac
+EOF
+  stub curl <<'EOF'
+echo "curl ${*: -1}" >> "$CALLS"
+[[ "${*: -1}" == */health && -f "$HOME/.healthy" ]]
+EOF
+  stub bundle <<'EOF'
+echo "bundle $* in $PWD" >> "$CALLS"
+f="$HOME/.mirror"
+case "$2" in
+  get) [[ -f "$f" ]] || exit 1; echo "$4=$(cat "$f")" ;;
+  set) echo "$5" > "$f" ;;
+  unset) rm -f "$f" ;;
+esac
+EOF
+  export CNFS_GEMS_TIMEOUT=2
+}
+
+@test "gems up starts cnfs/gemstash by its full name and waits for /health; once up, no pcm up" {
+  gems_stubs
+  run --separate-stderr "$CNFS" gems up
+  [ "$status" -eq 0 ]
+  grep -qx "pcm up cnfs/gemstash" "$CALLS"
+  grep -qx "curl http://localhost:9292/health" "$CALLS"
+  [[ "$stderr" == *"cnfs/gemstash is up: http://localhost:9292"* ]]
+  [[ "$output" == *"next: cnfs gems mirror on"* ]]
+  : > "$CALLS"
+  run --separate-stderr "$CNFS" gems up
+  [ "$status" -eq 0 ]
+  ! grep -q "pcm up" "$CALLS"
+  run --separate-stderr "$CNFS" gems status
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "service"$'\t'"running"$'\t'"cnfs/gemstash" ]
+  [ "${lines[1]}" = "health"$'\t'"ok"$'\t'"http://localhost:9292/health" ]
+  [ "${lines[2]}" = "mirror"$'\t'"off"$'\t'"rubygems.org direct" ]
+  [ "${lines[3]}" = "key"$'\t'"missing"$'\t'"cnfs gems key (local)" ]
+  run --separate-stderr "$CNFS" gems down
+  [ "$status" -eq 0 ]
+  grep -qx "pcm down cnfs/gemstash" "$CALLS"
+  run --separate-stderr "$CNFS" gems status
+  [ "${lines[0]}" = "service"$'\t'"inactive"$'\t'"cnfs/gemstash" ]
+  [[ "${lines[1]}" == "health"$'\t'"failed"* ]]
+}
+
+@test "gems up fails when pcm does, or when /health never answers" {
+  gems_stubs
+  PCM_UP_FAILS=1 run --separate-stderr "$CNFS" gems up
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"pcm up cnfs/gemstash failed"* ]]
+  stub pcm <<'EOF'
+echo "pcm $*" >> "$CALLS"
+EOF
+  run --separate-stderr "$CNFS" gems up
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"/health did not answer within 2s"* ]]
+}
+
+@test "gems mirror on sets Bundler's global mirror (refused while down); off unsets it; down warns while set" {
+  gems_stubs
+  run --separate-stderr "$CNFS" gems mirror on
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"cnfs gems up first"* ]]
+  [ ! -f "$HOME/.mirror" ]
+  "$CNFS" gems up 2>/dev/null
+  run --separate-stderr "$CNFS" gems mirror on
+  [ "$status" -eq 0 ]
+  grep -qx "bundle config set --global mirror.https://rubygems.org http://localhost:9292 in $HOME" "$CALLS"
+  run --separate-stderr "$CNFS" gems status
+  [ "${lines[2]}" = "mirror"$'\t'"on"$'\t'"http://localhost:9292" ]
+  run --separate-stderr "$CNFS" gems down
+  [[ "$stderr" == *"Bundler's mirror is still http://localhost:9292"* ]]
+  run --separate-stderr "$CNFS" gems mirror off
+  [ "$status" -eq 0 ]
+  [ ! -f "$HOME/.mirror" ]
+  run "$CNFS" gems mirror maybe
+  [ "$status" -eq 64 ]
+  echo "http://elsewhere:9292" > "$HOME/.mirror"
+  run --separate-stderr "$CNFS" gems status
+  [ "${lines[2]}" = "mirror"$'\t'"warn"$'\t'"another: http://elsewhere:9292" ]
+}
+
+@test "gems key makes a push key in gemstash and stores it, local or fnox, never shown; kept unless -f" {
+  gems_stubs
+  run --separate-stderr "$CNFS" gems key
+  [ "$status" -eq 0 ]
+  grep -qx "pcm up cnfs/gemstash" "$CALLS"
+  grep -qx "pcm exec cnfs/gemstash -- gemstash authorize push yank" "$CALLS"
+  [[ "$output$stderr" != *s3cr3tk3y* ]]
+  [[ "$stderr" == *"stored: ~/.gem/credentials (gemstash)"* ]]
+  [ "$(ruby -ryaml -e 'puts YAML.safe_load_file(ARGV[0], permitted_classes: [Symbol])[:gemstash]' "$HOME/.gem/credentials")" = s3cr3tk3y0123456789 ]
+  [ "$(stat -f %Lp "$HOME/.gem/credentials" 2>/dev/null || stat -c %a "$HOME/.gem/credentials")" = 600 ]
+  run --separate-stderr "$CNFS" gems status
+  [ "${lines[3]}" = "key"$'\t'"ok"$'\t'"~/.gem/credentials (gemstash)" ]
+  # Stored: kept, no new key; -f makes one
+  : > "$CALLS"
+  run --separate-stderr "$CNFS" gems key
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"already stored"* ]]
+  ! grep -q "pcm exec" "$CALLS"
+  run --separate-stderr "$CNFS" gems key -f
+  grep -q "pcm exec" "$CALLS"
+  # fnox: the key piped to fnox set --global, never on its command line
+  stub fnox <<'EOF'
+echo "fnox $* stdin=$(cat)" >> "$CALLS"
+mkdir -p "$XDG_CONFIG_HOME/fnox"; printf '[secrets]\n%s = 1\n' "${@: -1}" >> "$XDG_CONFIG_HOME/fnox/config.toml"
+EOF
+  : > "$CALLS"
+  CNFS_SECRETS_STORE=fnox CNFS_FNOX_PROVIDER=op run --separate-stderr "$CNFS" gems key
+  [ "$status" -eq 0 ]
+  grep -qx "fnox set --global -p op CNFS_GEMSTASH_KEY stdin=s3cr3tk3y0123456789" "$CALLS"
+  [[ "$output$stderr" != *s3cr3tk3y* ]]
+  CNFS_SECRETS_STORE=fnox run --separate-stderr "$CNFS" gems status
+  [ "${lines[3]}" = "key"$'\t'"ok"$'\t'"CNFS_GEMSTASH_KEY (fnox, global)" ]
+  # No key printed by gemstash: failed, and nothing of its output shown
+  stub pcm <<'EOF'
+case "$1" in exec) echo "oops secret-ish"; exit 0 ;; esac
+EOF
+  run --separate-stderr "$CNFS" gems key -f
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"printed no key"* && "$stderr" != *oops* ]]
 }

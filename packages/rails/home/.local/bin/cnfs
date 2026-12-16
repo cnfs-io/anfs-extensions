@@ -48,6 +48,8 @@ anfs_tool_paths cnfs
 : "${CNFS_UP_TIMEOUT:=90}"
 : "${CNFS_RUBY:=}"
 : "${CNFS_SHOWCASE:=}"
+: "${CNFS_GEMS_URL:=http://localhost:9292}"
+: "${CNFS_GEMS_TIMEOUT:=120}"
 RAILS_TEMPLATES_HOME="$XDG_CONFIG_HOME/rails"
 
 EX_UNAVAIL=69
@@ -249,7 +251,7 @@ it as path does." \
   --example "cnfs path shop" \
   --example "cnfs cd  # in an engine: to its dummy; in the dummy: to the engine"
 
-cli_section "Engines, CI and pass-through"
+cli_section "Engines, CI, pass-through, the gem server, settings"
 cli_group engine "Rails engines: new, the catalog, the contract"
 cli_cmd "engine new" "Create an engine of the family, in the repo you are in
 
@@ -360,7 +362,42 @@ As cnfs rails, but in the gem's dir: an engine's root, where its Gemfile is." \
   --example "cnfs bundle crm -- exec rspec spec/models" \
   --example "cnfs bundle -- outdated"
 
-cli_section "Settings and help"
+cli_group gems "The development machine's gem server: pcm's cnfs/gemstash"
+cli_cmd "gems up" "Start the gem server and wait until it answers /health
+
+pcm up cnfs/gemstash (by its full name: the cnfs source may be inactive), then
+CNFS_GEMS_URL/health, up to CNFS_GEMS_TIMEOUT seconds. pcm builds its image the first time
+(minutes). A rubygems.org caching mirror and a private gem server (CNFS_GEMS_URL/private),
+where cnfs release pushes; release and regen start it themselves when they need it." \
+  --example "cnfs gems up"
+cli_cmd "gems down" "Stop the gem server (its gems and database are kept)" \
+  --example "cnfs gems down"
+cli_cmd "gems status" "The gem server: service, health, Bundler's mirror, push key
+
+CHECK STATUS DETAIL: service (pcm's state of cnfs/gemstash), health (CNFS_GEMS_URL/health),
+mirror (on: Bundler's global mirror of rubygems.org is CNFS_GEMS_URL; off; warn: another),
+key (the push key in CNFS_SECRETS_STORE; never shown)." \
+  --table "CHECK:check STATUS:status DETAIL:detail" \
+  --example "cnfs gems status" \
+  --example "cnfs gems status --json"
+cli_cmd "gems mirror" "Turn Bundler's global mirror of rubygems.org on or off
+
+on: bundle config set --global mirror.https://rubygems.org CNFS_GEMS_URL, refused while the
+server does not answer (a dead mirror fails every bundle install); off: unset it." \
+  --arg "state: on or off" \
+  --example "cnfs gems mirror on" \
+  --example "cnfs gems mirror off"
+cli_cmd "gems key" "Make the push API key and store it; never shown
+
+gemstash authorize push yank in the server (started when it is not up), the key into
+CNFS_SECRETS_STORE: local, ~/.gem/credentials as :gemstash: (mode 600; gem push --key
+gemstash); fnox, fnox set --global CNFS_GEMSTASH_KEY (CNFS_FNOX_PROVIDER). A key already
+stored is kept unless -f." \
+  --opt "-f --force: Make a new key, replacing the stored one" \
+  --example "cnfs gems key" \
+  --example "CNFS_SECRETS_STORE=fnox cnfs gems key -f"
+
+# (No section of their own for config, completion and help: -h stays within 40 lines)
 ! declare -F anfs_config_declare >/dev/null || anfs_config_declare
 cli_standard
 
@@ -533,7 +570,8 @@ from.
                       http://<any subdomain>.localhost:<it>/...
   CNFS_SECRETS_STORE  Where services puts secrets: local (default;
                       config/partitia_<engine>.local.yml, gitignored) or
-                      fnox (fnox set, in the app's fnox.toml)
+                      fnox (fnox set, in the app's fnox.toml); gems key's:
+                      ~/.gem/credentials, or fnox's global config
   CNFS_FNOX_PROVIDER  The fnox provider for fnox (default: fnox's default)
   CNFS_SMOKE_TIMEOUT  Seconds smoke waits for an error in GlitchTip and a
                       trace in Tempo (default 120; Tempo takes about 30)
@@ -543,6 +581,9 @@ from.
   CNFS_UP_TIMEOUT     Seconds cnfs up -d waits for the app to answer (90)
   CNFS_RUBY           The Ruby test, lint and up run a gem under (default:
                       its repo's CI one, ci.yml's RUBY_VERSION)
+  CNFS_GEMS_URL       The gem server, pcm's cnfs/gemstash (default
+                      http://localhost:9292): cnfs gems, its mirror, release
+  CNFS_GEMS_TIMEOUT   Seconds cnfs gems up waits for its /health (120)
 
 cnfs up runs under fnox exec when the app has a fnox.toml. Through the
 shell function (~/.config/sh/20-tools/cnfs.sh), cnfs cd changes dir, and
@@ -2047,6 +2088,172 @@ _test_run() {
 
 cmd_test() { _test_run true "${CLI_OPT[rubocop]:-false}"; }
 cmd_lint() { _test_run false true; }
+
+# --- gems: the development machine's gem server, pcm's cnfs/gemstash ----------------------------
+
+# By its full name: the cnfs source is inactive on some machines, and pcm finds it only so
+GEMS_SERVICE=cnfs/gemstash
+GEMS_MIRROR=mirror.https://rubygems.org
+# The push key's name: in ~/.gem/credentials (local, gem push --key gemstash) or fnox's global config
+GEMS_KEY_NAME=gemstash
+GEMS_FNOX_VAR=CNFS_GEMSTASH_KEY
+
+_need_pcm() {
+  command -v pcm >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "pcm is not installed (ppm install pcm)"
+}
+
+_gems_url() { echo "${CNFS_GEMS_URL%/}"; }
+
+# gemstash answers /health (its storage and database work)
+_gems_healthy() {
+  curl -fsS -o /dev/null --max-time 3 "$(_gems_url)/health" >/dev/null 2>&1
+}
+
+# Wait for /health, up to CNFS_GEMS_TIMEOUT seconds
+_gems_wait() {
+  local deadline=$(( $(date +%s) + ${CNFS_GEMS_TIMEOUT:-120} ))
+  until _gems_healthy; do
+    [[ $(date +%s) -lt $deadline ]] || return 1
+    sleep 1
+  done
+}
+
+# Start gemstash when it does not answer, and wait until it does: what release and regen call
+# before they need it. Nothing (no pcm call) when it already answers.
+_gems_ensure() {
+  ! _gems_healthy || return 0
+  _need_pcm
+  anfs_info "Starting $GEMS_SERVICE (pcm builds its image the first time: minutes)" >&2
+  pcm up "$GEMS_SERVICE" >&2 || anfs_fail 1 "pcm up $GEMS_SERVICE failed (pcm logs $GEMS_SERVICE)"
+  _gems_wait || anfs_fail 1 "$GEMS_SERVICE is up but $(_gems_url)/health did not answer within ${CNFS_GEMS_TIMEOUT:-120}s (pcm logs $GEMS_SERVICE)"
+}
+
+# Bundler's global mirror of rubygems.org: its URL, nothing when unset. From $HOME, so no app's
+# local config answers instead
+_gems_mirror() {
+  local v
+  v="$(cd "$HOME" && env -u BUNDLE_GEMFILE bundle config get --parseable "$GEMS_MIRROR" 2>/dev/null)" || return 0
+  echo "${v#"$GEMS_MIRROR"=}"
+}
+
+# Where the push key is kept (the store's place), nothing when it is not
+_gems_key_where() {
+  case "$CNFS_SECRETS_STORE" in
+    local) grep -qE "^:?$GEMS_KEY_NAME:" "$HOME/.gem/credentials" 2>/dev/null && echo "~/.gem/credentials ($GEMS_KEY_NAME)" ;;
+    fnox) grep -qw "$GEMS_FNOX_VAR" "$XDG_CONFIG_HOME/fnox/config.toml" 2>/dev/null && echo "$GEMS_FNOX_VAR (fnox, global)" ;;
+  esac
+  return 0
+}
+
+# Store the key on stdin, never in argv. local: ~/.gem/credentials, mode 600, as :gemstash:
+# (gem push --key gemstash reads it); fnox: fnox set --global CNFS_GEMSTASH_KEY
+_gems_key_put() {
+  case "$CNFS_SECRETS_STORE" in
+    local)
+      mkdir -p "$HOME/.gem"
+      ruby -ryaml -e '
+        f, k = ARGV
+        h = File.exist?(f) ? (YAML.safe_load_file(f, permitted_classes: [Symbol]) || {}) : {}
+        h[k.to_sym] = $stdin.read
+        File.write(f, YAML.dump(h))
+        File.chmod(0o600, f)' "$HOME/.gem/credentials" "$GEMS_KEY_NAME" ;;
+    fnox)
+      local -a p=()
+      [[ -z "$CNFS_FNOX_PROVIDER" ]] || p=(-p "$CNFS_FNOX_PROVIDER")
+      fnox set --global ${p[@]+"${p[@]}"} "$GEMS_FNOX_VAR" >&2 ;;
+  esac
+}
+
+cmd_gems_up() {
+  _need_pcm
+  if _gems_healthy; then
+    anfs_info "$GEMS_SERVICE is up: $(_gems_url)" >&2
+  else
+    _gems_ensure
+    anfs_info "$GEMS_SERVICE is up: $(_gems_url)" >&2
+  fi
+  anfs_result url "$(_gems_url)"
+  [[ -n "$(_gems_mirror)" ]] || anfs_next "cnfs gems mirror on"
+}
+
+cmd_gems_down() {
+  _need_pcm
+  pcm down "$GEMS_SERVICE" >&2 || anfs_fail 1 "pcm down $GEMS_SERVICE failed"
+  [[ "$(_gems_mirror)" != "$(_gems_url)" ]] ||
+    warn "Bundler's mirror is still $(_gems_url): bundle install fails until cnfs gems up or cnfs gems mirror off"
+  return 0
+}
+
+_gems_status_rows() {
+  local st url m k
+  url="$(_gems_url)"
+  if command -v pcm >/dev/null 2>&1; then
+    st="$(pcm ls --json 2>/dev/null | grep -oE "\"container\":\"$GEMS_SERVICE\",\"status\":\"[^\"]*\"" | sed -E 's/.*"status":"([^"]*)"/\1/' | head -n 1 || true)"
+    [[ -n "$st" ]] || st=missing
+    anfs_row service "$st" "$GEMS_SERVICE"
+  else
+    anfs_row service missing "pcm is not installed"
+  fi
+  if _gems_healthy; then anfs_row health ok "$url/health"
+  else anfs_row health failed "$url/health does not answer (cnfs gems up)"
+  fi
+  m="$(_gems_mirror)"
+  if [[ -z "$m" ]]; then anfs_row mirror off "rubygems.org direct"
+  elif [[ "${m%/}" == "$url" ]]; then anfs_row mirror on "$m"
+  else anfs_row mirror warn "another: $m"
+  fi
+  k="$(_gems_key_where)"
+  if [[ -n "$k" ]]; then anfs_row key ok "$k"
+  else anfs_row key missing "cnfs gems key ($CNFS_SECRETS_STORE)"
+  fi
+}
+
+cmd_gems_status() { _gems_status_rows | anfs_table; }
+
+cmd_gems_mirror() {
+  local state="${1:-}" url
+  url="$(_gems_url)"
+  case "$state" in
+    on)
+      _gems_healthy || die "$GEMS_SERVICE does not answer $url/health: cnfs gems up first (a dead mirror fails every bundle install)"
+      (cd "$HOME" && env -u BUNDLE_GEMFILE bundle config set --global "$GEMS_MIRROR" "$url") >/dev/null ||
+        anfs_fail 1 "bundle config set --global $GEMS_MIRROR failed"
+      anfs_info "Bundler fetches rubygems.org through $url" >&2 ;;
+    off)
+      (cd "$HOME" && env -u BUNDLE_GEMFILE bundle config unset --global "$GEMS_MIRROR") >/dev/null ||
+        anfs_fail 1 "bundle config unset --global $GEMS_MIRROR failed"
+      anfs_info "Bundler fetches rubygems.org directly" >&2 ;;
+    *) anfs_fail "$CLI_EX_USAGE" "mirror takes on or off, not '${state}'" ;;
+  esac
+  anfs_result mirror "$state"
+}
+
+cmd_gems_key() {
+  local where out key
+  case "$CNFS_SECRETS_STORE" in
+    local) ;;
+    fnox) command -v fnox >/dev/null 2>&1 || anfs_fail "$EX_UNAVAIL" "CNFS_SECRETS_STORE is fnox but fnox is not installed" ;;
+    *) die "CNFS_SECRETS_STORE is local or fnox, not '$CNFS_SECRETS_STORE'" ;;
+  esac
+  where="$(_gems_key_where)"
+  if [[ -n "$where" && "${CLI_OPT[force]:-false}" != true ]]; then
+    anfs_info "The push key is already stored: $where (-f makes a new one)" >&2
+    anfs_result stored "$where" created? false
+    return 0
+  fi
+  _gems_ensure
+  # gemstash prints "Your new key is: <key>"; none of its output reaches the screen
+  out="$(pcm exec "$GEMS_SERVICE" -- gemstash authorize push yank 2>&1)" ||
+    anfs_fail 1 "gemstash authorize failed in $GEMS_SERVICE (pcm logs $GEMS_SERVICE)"
+  key="$(sed -nE 's/.*[Yy]our new key is:[[:space:]]*([^[:space:]]+).*/\1/p' <<< "$out" | head -n 1)"
+  out=""
+  [[ -n "$key" ]] || anfs_fail 1 "gemstash authorize printed no key"
+  printf '%s' "$key" | _gems_key_put || { key=""; anfs_fail 1 "the push key was not stored ($CNFS_SECRETS_STORE)"; }
+  key=""
+  where="$(_gems_key_where)"
+  anfs_info "A push key (push, yank) is stored: $where" >&2
+  anfs_result stored "$where" created? true
+}
 
 # --- services: the pcm services an app's engines declare (ARCHITECTURE §9) ----------------------
 
