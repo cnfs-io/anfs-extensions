@@ -75,14 +75,17 @@ rails new with the templates in ~/.config/rails, answered by the recipe: <recipe
 first of CNFS_RECIPES_PATH's dirs, CNFS_APPS_HOME and ~/.config/rails/recipes (the shipped
 single and multi: the partitia engines, wired) that has it. <name>.yml beside the app is read
 too, and a <name>.sh there runs instead of rails new. With one word, it is the app's name and
-there is no recipe. Options cnfs does not know go on to rails new. Through the shell function
+there is no recipe. new engine <name> makes an engine of the family instead (cnfs engine new). Options cnfs does not know go on to rails new. Through the shell function
 you are left in the new app. Recipes: cnfs help recipes." \
   --opt "-f --force: Replace an app that is already there" \
+  --opt "--layer LAYER: new engine: partitia or appwork (default: the repo's gems' prefix)" \
+  --opt "--tenancy TENANCY: new engine: its partitia.tenancy, single, multi or any (default any)" \
   --passthrough --arg "[recipe]: A recipe's name (cnfs list shows them)" --arg "name: The app's name" \
   --example "cnfs new multi shop  # the multi recipe, as CNFS_APPS_HOME/shop" \
   --example "cnfs new mygtd  # reads mygtd.yml beside it" \
   --example "cnfs new demo --css=tailwind  # no recipe; --css goes on to rails new" \
-  --example "cnfs new multi shop -f  # make shop again, replacing it"
+  --example "cnfs new multi shop -f  # make shop again, replacing it" \
+  --example "cnfs new engine billing --layer appwork  # in appwork's repo: the family's engine"
 cli_cmd services "Provision the pcm services the app's engines declare
 
 Boots the app in development, reads each bundled engine's partitia.services (gemspec
@@ -217,16 +220,19 @@ The function is ~/.config/sh/20-tools/cnfs.sh's; without it, cd only says so." \
 
 cli_section "Engines, CI and pass-through"
 cli_group engine "Rails engines: new, the catalog, the contract"
-cli_cmd "engine new" "Create a mountable engine with an RSpec dummy, here
+cli_cmd "engine new" "Create an engine of the family, in the repo you are in
 
-rails plugin new with the templates in ~/.config/rails: a mountable engine with its dummy app
-in spec/dummy, in the current dir. Options cnfs does not know go on to rails plugin new.
-Through the shell function you are left in the new engine. Engines: cnfs help engines." \
-  --opt "--full: Full but not mountable (no isolate_namespace)" \
-  --opt "--plain: Neither full nor mountable, no dummy" \
-  --passthrough --arg "name: The engine's dir and name" \
+partitia-dev's generator (partitia:engine): rails plugin new <layer>-<name> --mountable with
+its dummy in spec/dummy, then the family's files over it: the gemspec's catalog metadata,
+registered with partitia-support, the installer skeleton, Gemfile, RuboCop, RSpec, a SQLite
+dummy reading the migrations registry, Procfile.dev on \$PORT, AGENTS.md; and the repo's CI
+matrix and dependabot.yml name it. Then bundle lock with the CI platforms, and cnfs check.
+Through the shell function you are left in it. Same as cnfs new engine." \
+  --opt "--layer LAYER: partitia or appwork (default: the repo's gems' prefix)" \
+  --opt "--tenancy TENANCY: Its partitia.tenancy: single, multi or any (default any)" \
+  --arg "name: The engine's dir (snake_case); the gem is <layer>-<name>" \
   --example "cnfs engine new billing" \
-  --example "cnfs engine new reports --full"
+  --example "cnfs new engine billing --layer appwork --tenancy single"
 cli_cmd "engine list" "The engine catalog that recipes resolve against
 
 Every gem-local-linked partitia and appwork engine and its gemspec metadata
@@ -241,17 +247,26 @@ partitia.tenancy)." \
   --example "cnfs engine ls --requires='*ui' --columns=engine,dir" \
   --example "cnfs engine list --columns=engine,status,services" \
   --example "cnfs engine ls --status=^ok"
-cli_cmd "engine check" "Check the repo's gems against the engine contract
-
-The contract is partitia's ARCHITECTURE.md; any engine family will do (partitia, appwork: the
-prefix is each gem's <prefix>-<dir>.gemspec). GEM STATUS CHECK DETAIL: what fails or warns
-(--all: every check). Patterns pick gem dirs (default: every one); one that names none is a
-usage error. Exit 1 if any fail. Engines: cnfs help engines." \
+cli_cmd "engine check" "Check the repo's gems against the engine contract (cnfs check)" \
   --opt "-a --all: Also list the checks that pass" \
   --table "GEM:gem STATUS:status CHECK:check DETAIL:detail" \
-  --example "cnfs engine check" \
-  --example "cnfs engine check iam cognito --all" \
-  --example "cnfs engine check --status=fail"
+  --example "cnfs engine check iam cognito --all"
+cli_cmd check "Check engines or apps against their layer's contract
+
+An engine (partitia's, appwork's: the prefix of each <prefix>-<dir>.gemspec) against partitia's
+ARCHITECTURE.md and the AGENTS.md rules: its name and namespace (§1), registering with
+partitia-support (§3) and its migrations through the registry, its installer and no overwrite
+(§5), headless core gems and Phlex screens (§8, ADR 0008), no JavaScript and no default_scope,
+the catalog metadata (§9), SQLite, the CI matrix, lockfile platforms, required_ruby_version and
+the test schema (§10). An app (a name in CNFS_APPS_HOME): SQLite, its recipe recorded, no
+nested git repo. GEM STATUS CHECK DETAIL, what fails or warns (--all: every check). Patterns
+pick the repo's gem dirs (default: every one), else an app by name. Exit 1 if any fail." \
+  --opt "-a --all: Also list the checks that pass" \
+  --table "GEM:gem STATUS:status CHECK:check DETAIL:detail" \
+  --example "cnfs check" \
+  --example "cnfs check iam cognito --all" \
+  --example "cnfs check shop  # an app" \
+  --example "cnfs check --status=fail"
 cli_cmd ci "Run the repo's CI in a throwaway Linux container
 
 What .github/workflows/ci.yml runs (its RUBY_VERSION and gem matrix), in pcm's ruby-ci
@@ -432,21 +447,22 @@ TOPIC
 
 topic_engines() {
   cat <<'TOPIC'
-An engine is a gem: cnfs engine new <name> makes a mountable Rails engine
-with the templates, and its dummy app in spec/dummy, which is how it runs
-and is tested on its own. The dummy is an app to cnfs: in the engine,
-cnfs up, down, logs, services and smoke act on it (cnfs up crm: crm's,
-from anywhere).
+An engine is a gem: cnfs new engine <name> (cnfs engine new) makes one
+of the family with partitia-dev's generator, its dummy app in spec/dummy,
+which is how it runs and is tested on its own. The dummy is an app to
+cnfs: in the engine, cnfs up, down, logs, db, services and smoke act on
+it (cnfs up crm: crm's, from anywhere).
 
 cnfs path (and cnfs cd) goes between the two: from the dummy to the engine's
 root, from anywhere else in the engine to its dummy.
 
-cnfs engine check holds a repo's gems to the engine contract (partitia's
+cnfs check holds a repo's gems to the engine contract (partitia's
 ARCHITECTURE.md), in any engine family (partitia, appwork: the prefix of
 each <prefix>-<dir>.gemspec): the gem's name and namespace (section 1),
 what it registers (3), its install generator (5), headless and views (8),
 its catalog metadata (9), and CI: the matrix, the lockfile's platforms,
-required_ruby_version, the test schema (10).
+required_ruby_version, the test schema (10); and AGENTS.md's rules: no
+JavaScript, no default_scope, SQLite, migrations through the registry.
 
 cnfs engine list is the catalog the recipes resolve against: each linked
 engine's metadata. cnfs test and cnfs lint run a gem's specs and RuboCop
@@ -597,6 +613,10 @@ _recipes() {
 # new [recipe] name [rails new options]: a second word that is not an option makes the first
 # the recipe
 cmd_new() {
+  if [[ "${1:-}" == engine && $# -ge 2 && "$2" != -* ]]; then
+    _new_engine "$2"
+    return
+  fi
   local recipe="" recipe_file="" name home dir
   if [[ $# -ge 2 && "$2" != -* ]]; then
     recipe="$1"
@@ -1142,26 +1162,41 @@ cmd_db_schema() {
   _db_rails "$app" partitia:dev:schema || die "partitia:dev:schema failed in $(_app_name "$app")"
 }
 
-cmd_engine_new() {
-  local name="$1"
-  shift
-  _need_rails
-  [[ -f "$RAILS_TEMPLATES_HOME/railsrc" ]] || anfs_fail "$EX_UNAVAIL" "no $(anfs_display "$RAILS_TEMPLATES_HOME/railsrc") (ppm install rails)"
-  [[ ! -e "$name" ]] || die "$name is already there"
-
-  local -a args=(-T --rc "$RAILS_TEMPLATES_HOME/railsrc")
-  if ${CLI_OPT[plain]:-false}; then
-    ${CLI_OPT[full]:-false} && anfs_fail "$CLI_EX_USAGE" "--full and --plain: pick one"
-  elif ${CLI_OPT[full]:-false}; then
-    args+=(--full --dummy-path=spec/dummy)
-  else
-    args+=(--full --dummy-path=spec/dummy --mountable)
+# new engine / engine new: partitia-dev's generator, in the repo's root
+_new_engine() {
+  local name="$1" root layer tenancy="${CLI_OPT[tenancy]:-any}" dev f
+  [[ "$name" =~ ^[a-z][a-z0-9_]*$ ]] || anfs_fail "$CLI_EX_USAGE" "not an engine name: $name (snake_case)"
+  root="$(git rev-parse --show-toplevel 2>/dev/null)" || root="$PWD"
+  [[ ! -e "$root/$name" ]] || die "$(anfs_display "$root/$name") is already there"
+  layer="${CLI_OPT[layer]:-}"
+  if [[ -z "$layer" ]]; then
+    for f in "$root"/*/*-*.gemspec; do
+      [[ -f "$f" ]] && { f="${f##*/}"; layer="${f%%-*}"; break; }
+    done
   fi
-
-  rails plugin new "${args[@]}" "$@" "$name"
-  [[ -d "$name" ]] || die "no engine at $name afterwards"
-  _cd_to "$(cd -P "$name" && pwd -P)"
+  [[ "$layer" =~ ^(partitia|appwork)$ ]] || anfs_fail "$CLI_EX_USAGE" "--layer partitia or appwork (no gems here to take it from)"
+  dev="$(_engine_dir dev)" || anfs_fail "$EX_UNAVAIL" "partitia-dev is not in the catalog (gem-local build): its generator makes the engine"
+  _in_bundle "$dev" bundle exec ruby -I"$dev/lib" -e '
+    require "generators/partitia/engine/engine_generator"
+    root = ARGV.shift
+    Partitia::Generators::EngineGenerator.start(ARGV, destination_root: root)' \
+    "$root" "$name" --layer "$layer" --tenancy "$tenancy" >&2 ||
+    die "partitia-dev's engine generator failed"
+  [[ -d "$root/$name" ]] || die "no engine at $(anfs_display "$root/$name") afterwards"
+  # The lockfile from the gems installed here, then the platforms CI runs on (§10; that one
+  # reads rubygems.org's index)
+  if _in_bundle "$root/$name" bundle lock --local >/dev/null 2>&1 &&
+     _in_bundle "$root/$name" bundle lock --add-platform arm64-darwin x86_64-linux-gnu aarch64-linux-gnu >/dev/null 2>&1; then
+    anfs_item "$layer-$name" created "$(anfs_display "$root/$name"), locked"
+  else
+    warn "bundle lock failed in $(anfs_display "$root/$name"): bundle there, then cnfs check $name"
+    anfs_item "$layer-$name" created "$(anfs_display "$root/$name")"
+  fi
+  _cd_to "$root/$name"
+  anfs_next "cnfs check $name"
 }
+
+cmd_engine_new() { _new_engine "$1"; }
 
 # True when a name passes the running list's patterns (none: every name): globs, any of them,
 # case-insensitive, as table.sh matches the first column
@@ -1299,6 +1334,31 @@ _check_gem() {
   # A core gem is headless, engine or railtie
   ! _check_core "$prefix" "$name" || _check_headless "$dir" "$prefix" "$name" "$spec"
   _check_catalog "$dir" "$spec"
+  _check_family "$dir"
+}
+
+# The AGENTS.md rules every engine of the family keeps: no JavaScript in the engine (ADR 0008:
+# the host's), no default_scope, SQLite, its migrations reaching the app through the registry
+_check_family() {
+  local dir="$1" f
+  f="$(cd "$dir" && find app lib -type f \( -name '*.js' -o -name '*.ts' -o -path 'app/javascript/*' \) 2>/dev/null | sort | head -n 1 || true)"
+  if [[ -n "$f" ]]; then _check fail "§8 no JavaScript" "$f: an engine ships none (ADR 0008; the host's Stimulus)"
+  else _check ok "§8 no JavaScript"; fi
+  f="$(cd "$dir" && grep -rlE '^[[:space:]]*default_scope' app lib 2>/dev/null | sort | head -n 1 || true)"
+  if [[ -n "$f" ]]; then _check fail "default_scope" "$f: use a named scope where it applies (AGENTS.md)"
+  else _check ok "default_scope" "none"; fi
+  local db="$dir/spec/dummy/config/database.yml"
+  if [[ -s "$db" ]]; then
+    if grep -qE '^[[:space:]]*adapter:' "$db" && ! grep -qE '^[[:space:]]*adapter:[[:space:]]*sqlite3' "$db"; then
+      _check fail "SQLite" "the dummy's database.yml is not sqlite3 (activerecord-tenanted supports only SQLite)"
+    else
+      _check ok "SQLite"
+    fi
+    if compgen -G "$dir/db/migrate/*.rb" >/dev/null || compgen -G "$dir/db/global_migrate/*.rb" >/dev/null; then
+      if grep -q 'Partitia::Support.migrations_paths' "$db"; then _check ok "§3 migrations registered"
+      else _check fail "§3 migrations registered" "the dummy's database.yml lacks migrations_paths: Partitia::Support.migrations_paths"; fi
+    fi
+  fi
 }
 
 # partitia's core gems: every partitia gem but the ui ones (ADR 0008). appwork's engines ship
@@ -1369,8 +1429,51 @@ _check_catalog() {
   _check ok "§9 catalog" "$tenancy-tenant, tables ${tables:-none}"
 }
 
-cmd_engine_check() {
-  local root wf dir gem rows
+cmd_engine_check() { cmd_check "$@"; }
+
+# An app's contract (the apps layer): SQLite, the recipe it was made from recorded, no git repo
+# of its own inside another (the testbed's apps are its files)
+_check_app() {
+  local app="$1" outer
+  CHECK_GEM="${app##*/}"
+  if grep -qE '^[[:space:]]*adapter:[[:space:]]*sqlite3' "$app/config/database.yml" 2>/dev/null; then
+    _check ok "SQLite"
+  else
+    _check fail "SQLite" "config/database.yml's adapter is not sqlite3"
+  fi
+  if grep -qE '^recipe:' "$app/partitia.yml" 2>/dev/null; then
+    _check ok "recipe" "$(sed -nE 's/^recipe:[[:space:]]*//p' "$app/partitia.yml" | head -n 1)"
+  else
+    _check warn "recipe" "no recipe: in partitia.yml (not made by cnfs new <recipe>)"
+  fi
+  if [[ -e "$app/.git" ]] && outer="$(git -C "$app/.." rev-parse --show-toplevel 2>/dev/null)"; then
+    _check fail "nested git" "$(anfs_display "$app") is a repo inside $(anfs_display "$outer"): rm -rf .git"
+  else
+    _check ok "nested git"
+  fi
+}
+
+cmd_check() {
+  local root wf dir gem rows p app
+  CHECK_ROWS="" CHECK_FAILED=0
+  # An app by name, when no gem dir of the repo is named so: the apps layer's checks
+  if [[ ${#CLI_PATTERNS[@]} -gt 0 ]]; then
+    root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    local -a rest=()
+    for p in "${CLI_PATTERNS[@]}"; do
+      app="$(_apps_home)/$p"
+      if [[ ( -z "$root" || ! -d "$root/$p" ) && -f "$app/config/application.rb" ]]; then
+        _check_app "$app"
+      else
+        rest+=("$p")
+      fi
+    done
+    if [[ ${#rest[@]} -eq 0 ]]; then
+      _check_report "${#CLI_PATTERNS[@]}"
+      return
+    fi
+    CLI_PATTERNS=("${rest[@]}")
+  fi
   root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not in a git repo"
   wf="$root/.github/workflows/ci.yml"
   CHECK_MATRIX=""
@@ -1389,13 +1492,20 @@ cmd_engine_check() {
   _patterns_name_some "gem dir" "${all[@]}"
 
   for dir in "${dirs[@]}"; do _check_gem "$dir"; done
+  _check_report "${#dirs[@]}"
+}
 
+# The rows (what fails or warns; --all every one), then exit 1 if any failed
+_check_report() {
+  local rows n="$1"
+  # The rows name what was checked: the patterns picked it
+  CLI_PATTERNS=()
   rows="$CHECK_ROWS"
   ${CLI_OPT[all]:-false} || rows="$(printf '%s' "$CHECK_ROWS" | grep -v "$ANFS_US"'ok'"$ANFS_US" || true)"
   [[ -z "$rows" || "$rows" == *$'\n' ]] || rows+=$'\n'
   printf '%s' "$rows" | anfs_table
   if [[ -z "$rows" ]] && ! anfs_json_on; then
-    anfs_info "Every check passes (${#dirs[@]} gems)"
+    anfs_info "Every check passes ($n gems)"
   fi
   [[ $CHECK_FAILED -eq 0 ]] || exit 1
 }

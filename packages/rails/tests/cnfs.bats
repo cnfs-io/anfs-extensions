@@ -247,25 +247,56 @@ EOF
   [[ "$output" == *"no app at ~/.local/share/cnfs/apps/ghost afterwards"* ]]
 }
 
-@test "engine new is mountable with a spec/dummy; --full and --plain narrow it" {
-  run "$CNFS" engine new one
+# partitia-dev in the catalog, and a bundle that records the generator's run and makes the
+# engine it names (a gemspec of the layer), and the lockfile
+dev_generator() {
+  mkdir -p "$HOME/src/dev/lib" "$HOME/gems"
+  touch "$HOME/src/dev/partitia-dev.gemspec"
+  ln -sfn "$HOME/src/dev" "$HOME/gems/partitia-dev"
+  export RUBY_LOCAL_GEMS_HOME="$HOME/gems"
+  stub bundle <<'EOF2'
+if [[ $# -gt 6 ]]; then echo "bundle ${*: -6} in ${PWD##*/}" >> "$CALLS"; else echo "bundle $* in ${PWD##*/}" >> "$CALLS"; fi
+if [[ "$1 $2" == "exec ruby" ]]; then
+  root="${@: -6:1}" name="${@: -5:1}" layer="${@: -3:1}"
+  mkdir -p "$root/$name" && touch "$root/$name/$layer-$name.gemspec"
+fi
+exit 0
+EOF2
+}
+
+@test "engine new and new engine run partitia-dev's generator in the repo's root, then lock" {
+  dev_generator
+  mkdir -p "$HOME/repo/okf/lib"
+  touch "$HOME/repo/okf/appwork-okf.gemspec"
+  git -C "$HOME/repo" init -q
+  cd "$HOME/repo/okf/lib"
+  run --separate-stderr "$CNFS" engine new billing
   [ "$status" -eq 0 ]
-  [ "$(cat "$CALLS")" = "rails plugin new -T --rc $XDG_CONFIG_HOME/rails/railsrc --full --dummy-path=spec/dummy --mountable one" ]
+  # The layer is the repo's gems' prefix
+  [ "$(sed -n 1p "$CALLS")" = "bundle $HOME/repo billing --layer appwork --tenancy any in dev" ]
+  grep -qx "bundle lock --local in billing" "$CALLS"
+  grep -q "add-platform arm64-darwin x86_64-linux-gnu aarch64-linux-gnu in billing" "$CALLS"
+  [[ "$output" == *"appwork-billing"*"created"*"~/repo/billing, locked"* ]]
+  [ "${lines[-1]}" = "next: cnfs check billing" ]
   : > "$CALLS"
-  run "$CNFS" engine new two --full
-  [ "$(cat "$CALLS")" = "rails plugin new -T --rc $XDG_CONFIG_HOME/rails/railsrc --full --dummy-path=spec/dummy two" ]
-  : > "$CALLS"
-  run "$CNFS" engine new three --plain --skip-git
-  [ "$(cat "$CALLS")" = "rails plugin new -T --rc $XDG_CONFIG_HOME/rails/railsrc --skip-git three" ]
-  run "$CNFS" engine new four --plain --full
+  run --separate-stderr "$CNFS" new engine audit --layer partitia --tenancy multi
+  [ "$status" -eq 0 ]
+  [ "$(sed -n 1p "$CALLS")" = "bundle $HOME/repo audit --layer partitia --tenancy multi in dev" ]
+  run "$CNFS" engine new billing
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"~/repo/billing is already there"* ]]
+  run "$CNFS" engine new Bad
   [ "$status" -eq 64 ]
+  RUBY_LOCAL_GEMS_HOME="$HOME/none" run "$CNFS" engine new other
+  [ "$status" -eq 69 ]
 }
 
 @test "the shell function cds into what new and engine new made, and not on failure" {
   CNFS_APPS_HOME="$HOME/apps" run bash -c "PATH='$(dirname "$CNFS"):$PATH'; anfs_complete() { :; }; source '$SH'; cnfs new demo >/dev/null && pwd"
   [ "$status" -eq 0 ]
   [ "${lines[-1]}" = "$HOME/apps/demo" ]
-  run bash -c "PATH='$(dirname "$CNFS"):$PATH'; anfs_complete() { :; }; source '$SH'; cnfs engine new eng >/dev/null && pwd"
+  dev_generator
+  run bash -c "PATH='$(dirname "$CNFS"):$PATH'; anfs_complete() { :; }; source '$SH'; cnfs engine new eng --layer appwork >/dev/null 2>&1 && pwd"
   [ "${lines[-1]}" = "$HOME/eng" ]
   CNFS_APPS_HOME="$HOME/apps" run bash -c "PATH='$(dirname "$CNFS"):$PATH'; anfs_complete() { :; }; source '$SH'; cnfs new demo >/dev/null 2>&1; pwd"
   [ "${lines[-1]}" = "$HOME" ]
@@ -1742,4 +1773,35 @@ EOF2
   RUBY_LOCAL_GEMS_HOME="$HOME/none" run "$CNFS" ci one
   [ "$status" -eq 1 ]
   [[ "$output" == *"the workflow checks out partitia, and no catalog engine's repo is it"* ]]
+}
+
+@test "check: the family's rules (no JavaScript, no default_scope, SQLite, migrations registered) and an app's" {
+  check_repo
+  cd "$HOME/eng"
+  mkdir -p good/app/javascript good/app/models good/db/migrate
+  touch good/app/javascript/x.js good/db/migrate/1_x.rb
+  echo "  default_scope { order(:x) }" > good/app/models/thing.rb
+  printf 'default:\n  adapter: postgresql\n' > good/spec/dummy/config/database.yml
+  echo '  spec.metadata["partitia.tables"] = "tenant"' >> good/partitia-good.gemspec
+  run "$CNFS" check good
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"good"$'\t'"fail"$'\t'"§8 no JavaScript"$'\t'"app/javascript/x.js"* ]]
+  [[ "$output" == *"good"$'\t'"fail"$'\t'"default_scope"$'\t'"app/models/thing.rb"* ]]
+  [[ "$output" == *"good"$'\t'"fail"$'\t'"SQLite"* ]]
+  [[ "$output" == *"good"$'\t'"fail"$'\t'"§3 migrations registered"* ]]
+  # engine check is check
+  run "$CNFS" engine check good
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"default_scope"* ]]
+  # An app by name: the apps layer's checks
+  mkdir -p "$HOME/apps/shop/config" "$HOME/apps/shop/.git"
+  touch "$HOME/apps/shop/config/application.rb"
+  printf 'development:\n  adapter: sqlite3\n' > "$HOME/apps/shop/config/database.yml"
+  printf 'recipe: multi\n' > "$HOME/apps/shop/partitia.yml"
+  git -C "$HOME/apps" init -q
+  CNFS_APPS_HOME="$HOME/apps" run "$CNFS" check shop --all
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"shop"$'\t'"ok"$'\t'"SQLite"* ]]
+  [[ "$output" == *"shop"$'\t'"ok"$'\t'"recipe"$'\t'"multi"* ]]
+  [[ "$output" == *"shop"$'\t'"fail"$'\t'"nested git"* ]]
 }
