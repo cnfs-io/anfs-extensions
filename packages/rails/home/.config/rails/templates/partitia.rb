@@ -626,7 +626,7 @@ def partitia_chatter_wiring
   append_to_file initializer, <<~RUBY
 
     #{PARTITIA_CHATTER_WIRING_MARKER} (the app's: edit freely)
-    Rails.application.config.to_prepare { Partitia::Iam::Principal.include Appwork::Chatter::Participant }
+    Partitia::Support.extend_model "Partitia::Iam::Principal", with: "Appwork::Chatter::Participant"
     Appwork::Chatter.current_participant    = ->(_controller) { Partitia::Iam::Current.user }
     Appwork::Chatter.participant_candidates = -> { Partitia::Iam::HumanPrincipal.order(:name).to_a }
     Appwork::Chatter.sign_in_path           = #{sign_in}
