@@ -24,6 +24,17 @@ tpl.gem_group :development, :test do
   gem('factory_bot_rails')
 end
 
+# rails new still writes image_processing "~> 1.2", whose 1.x has two critical advisories
+# (GHSA-jm85-wxjw-3vv5, GHSA-v99p-m5vm-fqqc), fixed in 2.0.3. Rails 8.1.4.1's Active Storage
+# supports 2.x; 2.x makes ruby-vips a soft dependency, so it is named for Active Storage's
+# default (vips) variant processor, require: false as it was (Active Storage requires it, and
+# goes on without variants on a machine without libvips).
+image_processing_1 = /^gem "image_processing", "~> 1\.\d+"$/
+gemfile = File.join(destination_root, "Gemfile")
+if !tpl.plugin? && File.exist?(gemfile) && File.read(gemfile).match?(image_processing_1)
+  gsub_file "Gemfile", image_processing_1, %(gem "image_processing", "~> 2.0", ">= 2.0.3"\ngem "ruby-vips", "~> 2.3", require: false)
+end
+
 after_bundling(__FILE__) do
   test_helper = 'test/test_helper.rb'
   path = File.expand_path(test_helper, destination_root)
