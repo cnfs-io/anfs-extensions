@@ -202,7 +202,7 @@ EOF
   export CNFS_APPS_HOME="$HOME/apps"
   stub rails <<'EOF'
 mkdir -p "$2/config" && touch "$2/config/application.rb"
-[[ -n "${NO_GEMS:-}" ]] || printf 'gem "partitia-support", path: "x"\ngem "partitia-cognito"\n' > "$2/Gemfile"
+[[ -n "${NO_GEMS:-}" ]] || printf 'gem "partitia-support", path: "x"\ngem "partitia-signin"\n' > "$2/Gemfile"
 EOF
   run --separate-stderr "$CNFS" new demo
   [ "$status" -eq 0 ]
@@ -487,19 +487,19 @@ recipe_config() {
   CNFS_RECIPE="$RAILS_SRC/recipes/single.yml" run recipe_config
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "strict=true templates=dev,partitia" ]
-  [ "${lines[1]}" = "engines=support,dev,iam,cognito,ui" ]
+  [ "${lines[1]}" = "engines=support,dev,iam,signin,ui" ]
   [ "${lines[2]}" = "tenants=" ]
   [ "${lines[3]}" = "dev asks=" ]
   CNFS_RECIPE="$RAILS_SRC/recipes/multi.yml" run recipe_config
   [ "${lines[0]}" = "strict=true templates=dev,partitia" ]
-  [ "${lines[1]}" = "engines=tenanted,support,dev,iam,cognito,ui" ]
+  [ "${lines[1]}" = "engines=tenanted,support,dev,iam,signin,ui" ]
   [ "${lines[2]}" = "tenants=acme" ]
   [ "${lines[3]}" = "dev asks=" ]
   # The recipe wins over the app's recorded partitia.yml; <name>.yml beside the app over both
   printf 'recipe: x\ntemplates:\n  partitia:\n    engines: [support]\n' > "$HOME/apps/app/partitia.yml"
   CNFS_RECIPE="$RAILS_SRC/recipes/multi.yml" run recipe_config
   [ "$status" -eq 0 ]
-  [ "${lines[1]}" = "engines=tenanted,support,dev,iam,cognito,ui" ]
+  [ "${lines[1]}" = "engines=tenanted,support,dev,iam,signin,ui" ]
   CNFS_RECIPE="" run recipe_config
   [ "${lines[1]}" = "engines=support" ]
   printf 'templates:\n  partitia:\n    engines: [iam]\n' > "$HOME/apps/app.yml"
@@ -892,7 +892,7 @@ catalog_home() {
 }
 
 # An app at $HOME/shop as cnfs services reads it, never booting it (bin/rails records a boot):
-# $HOME/shop.yml lists $SERVICES (default authentik, telemetry, glitchtip), cognito's
+# $HOME/shop.yml lists $SERVICES (default authentik, telemetry, glitchtip), signin's
 # development config says $ISSUER (default agreeing with pcm), the Gemfile has
 # partitia-tenanted when $TENANTED is set, and partitia-support is a checkout ($HOME/gems/support,
 # its dashboards'). A pcm that records how it was run and prints what the hooks print. The DSN's
@@ -901,10 +901,10 @@ services_app() {
   local tgem="$HOME/gems/support"
   mkdir -p "$HOME/shop/config" "$HOME/shop/bin" "$tgem"
   printf 'module Shop\n  class Application < Rails::Application\n  end\nend\n' > "$HOME/shop/config/application.rb"
-  printf 'Rails.application.routes.draw do\n  mount Partitia::Cognito::Engine => "/login-here"\nend\n' > "$HOME/shop/config/routes.rb"
+  printf 'Rails.application.routes.draw do\n  mount Partitia::Signin::Engine => "/login-here"\nend\n' > "$HOME/shop/config/routes.rb"
   printf 'development:\n  issuer: %s\n  client_id: shop\ntest:\n  issuer: http://authentik.test/\n' \
-    "${ISSUER:-http://localhost:9000/application/o/shop/}" > "$HOME/shop/config/partitia_cognito.yml"
-  printf 'source "https://rubygems.org"\ngem "partitia-support"\ngem "partitia-cognito"\n%s' \
+    "${ISSUER:-http://localhost:9000/application/o/shop/}" > "$HOME/shop/config/partitia_signin.yml"
+  printf 'source "https://rubygems.org"\ngem "partitia-support"\ngem "partitia-signin"\n%s' \
     "${TENANTED:+gem \"partitia-tenanted\"$'\n'}" > "$HOME/shop/Gemfile"
   printf 'PATH\n  remote: %s\n  specs:\n    partitia-support (0.1.0)\n\nGEM\n' "$tgem" > "$HOME/shop/Gemfile.lock"
   # A recipe's answers have symbols (install: :required)
@@ -965,24 +965,24 @@ EOF
   CNFS_HOST=172.31.16.185 CNFS_PORT=4000 run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
   grep -qx "pcm bind authentik --as cnfs/shop slug=shop redirect=http://172-31-16-185.sslip.io:4000/login-here/callback host=172-31-16-185.sslip.io" "$CALLS"
-  [ "${lines[0]}" = "authentik"$'\t'"provisioned"$'\t'"http://172-31-16-185.sslip.io:9000/application/o/shop/; issuer in config/partitia_cognito.local.yml" ]
-  run ruby -ryaml -e 'p YAML.load_file("config/partitia_cognito.local.yml")'
+  [ "${lines[0]}" = "authentik"$'\t'"provisioned"$'\t'"http://172-31-16-185.sslip.io:9000/application/o/shop/; issuer in config/partitia_signin.local.yml" ]
+  run ruby -ryaml -e 'p YAML.load_file("config/partitia_signin.local.yml")'
   [ "$output" = '{"issuer" => "http://172-31-16-185.sslip.io:9000/application/o/shop/"}' ]
   [ "$(grep -cxF '/config/*.local.yml' .gitignore)" -eq 1 ]
   # Back on localhost the local issuer goes, and the app's own config is compared again
   run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
-  [ "${lines[0]}" = "authentik"$'\t'"provisioned"$'\t'"http://localhost:9000/application/o/shop/; issuer removed from config/partitia_cognito.local.yml" ]
-  [ ! -e config/partitia_cognito.local.yml ]
+  [ "${lines[0]}" = "authentik"$'\t'"provisioned"$'\t'"http://localhost:9000/application/o/shop/; issuer removed from config/partitia_signin.local.yml" ]
+  [ ! -e config/partitia_signin.local.yml ]
   grep -qx "pcm bind authentik --as cnfs/shop slug=shop redirect=http://localhost:3000/login-here/callback" "$CALLS"
   # --down takes it out too
   CNFS_HOST=172.31.16.185 run --separate-stderr "$CNFS" services
-  printf 'client_id: shop\nissuer: x\n' > config/partitia_cognito.local.yml
+  printf 'client_id: shop\nissuer: x\n' > config/partitia_signin.local.yml
   CNFS_HOST=172.31.16.185 run --separate-stderr "$CNFS" services --down
   [ "$status" -eq 0 ]
   grep -qx "pcm unbind authentik --as cnfs/shop slug=shop redirect=http://172-31-16-185.sslip.io:3000/login-here/callback host=172-31-16-185.sslip.io" "$CALLS"
-  [ "${lines[0]}" = "authentik"$'\t'"deprovisioned"$'\t'"slug shop; issuer removed from config/partitia_cognito.local.yml" ]
-  run ruby -ryaml -e 'p YAML.load_file("config/partitia_cognito.local.yml")'
+  [ "${lines[0]}" = "authentik"$'\t'"deprovisioned"$'\t'"slug shop; issuer removed from config/partitia_signin.local.yml" ]
+  run ruby -ryaml -e 'p YAML.load_file("config/partitia_signin.local.yml")'
   [ "$output" = '{"client_id" => "shop"}' ]
 }
 
@@ -1032,7 +1032,7 @@ EOF
   [ -f "$HOME/pcmc/telemetry/local.env" ]
 }
 
-@test "services reports a cognito config that disagrees with pcm, and exits 1" {
+@test "services reports a signin config that disagrees with pcm, and exits 1" {
   SERVICES=authentik ISSUER=http://idp.example/ services_app
   run --separate-stderr "$CNFS" services
   [ "$status" -eq 1 ]
@@ -1181,8 +1181,8 @@ EOF2
 smoke_app() {
   mkdir -p "$HOME/shop/config" "$HOME/shop/bin"
   touch "$HOME/shop/config/application.rb"
-  printf 'Rails.application.routes.draw do\n  mount Partitia::Cognito::Engine => "/login-here"\nend\n' > "$HOME/shop/config/routes.rb"
-  : "${PROBE:=cnfs:slug\tshop\ncnfs:service\tshop\ncnfs:errors\ton\ncnfs:cognito\thttp://localhost:9000/application/o/shop/\n}"
+  printf 'Rails.application.routes.draw do\n  mount Partitia::Signin::Engine => "/login-here"\nend\n' > "$HOME/shop/config/routes.rb"
+  : "${PROBE:=cnfs:slug\tshop\ncnfs:service\tshop\ncnfs:errors\ton\ncnfs:signin\thttp://localhost:9000/application/o/shop/\n}"
   export PROBE REPORTED="$BATS_TEST_TMPDIR/reported"
   cat > "$HOME/shop/bin/rails" <<'EOF2'
 #!/usr/bin/env bash
@@ -1224,7 +1224,7 @@ case "$*" in
     echo "pcm exec telemetry ${*: -1}" >> "$CALLS"
     if [[ -n "${TEMPO_EMPTY:-}" ]]; then echo '{"traces":[]}'
     else
-      printf '{"traces":[{"traceID":"old","rootTraceName":"x","startTimeUnixNano":"1000"},{"traceID":"abc123","rootTraceName":"partitia_cognito.sessions_controller.login_start","startTimeUnixNano":"%s000000000"}]}\n' "$(( $(date +%s) + 5 ))"
+      printf '{"traces":[{"traceID":"old","rootTraceName":"x","startTimeUnixNano":"1000"},{"traceID":"abc123","rootTraceName":"partitia_signin.sessions_controller.login_start","startTimeUnixNano":"%s000000000"}]}\n' "$(( $(date +%s) + 5 ))"
     fi ;;
   "exec -s server authentik -- printenv AUTHENTIK_BOOTSTRAP_PASSWORD")
     echo "pcm exec authentik printenv" >> "$CALLS"
@@ -1280,7 +1280,7 @@ EOF2
   [ "${lines[0]}" = "/up"$'\t'"ok"$'\t'"200 from http://localhost:3000" ]
   [ "${lines[1]}" = "/login-here/login"$'\t'"ok"$'\t'"302 to http://localhost:9000 (the issuer's host)" ]
   [ "${lines[2]}" = "error"$'\t'"ok"$'\t'"event in GlitchTip partitia/shop (3 -> 4)" ]
-  [ "${lines[3]}" = "trace"$'\t'"ok"$'\t'"abc123 (partitia_cognito.sessions_controller.login_start) for service.name shop" ]
+  [ "${lines[3]}" = "trace"$'\t'"ok"$'\t'"abc123 (partitia_signin.sessions_controller.login_start) for service.name shop" ]
   [ "${#lines[@]}" -eq 4 ]
   [[ "$output$stderr" != *sekrit* ]]
   grep -qx "bin/rails runner -e development probe" "$CALLS"
@@ -1313,16 +1313,16 @@ EOF2
   [ "${lines[2]}" = "error"$'\t'"fail"$'\t'"GlitchTip did not answer (pcm exec glitchtip; cnfs services)" ]
 }
 
-@test "smoke waits for GlitchTip up to the timeout; error reporting off and no cognito are said" {
+@test "smoke waits for GlitchTip up to the timeout; error reporting off and no signin are said" {
   smoke_app
   GT_COUNT=3 run --separate-stderr "$CNFS" smoke --timeout 1
   [ "$status" -eq 1 ]
   [ "${lines[2]}" = "error"$'\t'"fail"$'\t'"no new event in GlitchTip partitia/shop after 1s (3 before)" ]
-  [ "${lines[3]}" = "trace"$'\t'"ok"$'\t'"abc123 (partitia_cognito.sessions_controller.login_start) for service.name shop" ]
+  [ "${lines[3]}" = "trace"$'\t'"ok"$'\t'"abc123 (partitia_signin.sessions_controller.login_start) for service.name shop" ]
   : > "$CALLS"
   PROBE='cnfs:slug\tshop\ncnfs:service\tshop\ncnfs:errors\toff\n' run --separate-stderr "$CNFS" smoke
   [ "$status" -eq 1 ]
-  [ "${lines[1]}" = "/auth/login"$'\t'"skip"$'\t'"no partitia-cognito in the app" ]
+  [ "${lines[1]}" = "/auth/login"$'\t'"skip"$'\t'"no partitia-signin in the app" ]
   [ "${lines[2]}" = "error"$'\t'"fail"$'\t'"error reporting is off in the app: no error_dsn (cnfs services)" ]
   ! grep -q 'glitchtip\| error ' "$CALLS"
 }
@@ -1354,7 +1354,7 @@ EOF2
 }
 
 @test "smoke --login on a claimed root signs in with no token; --host signs in on a tenant" {
-  PROBE='cnfs:slug\tshop\ncnfs:service\tshop\ncnfs:errors\ton\ncnfs:cognito\thttp://localhost:9000/application/o/shop/\ncnfs:tenanted\n'
+  PROBE='cnfs:slug\tshop\ncnfs:service\tshop\ncnfs:errors\ton\ncnfs:signin\thttp://localhost:9000/application/o/shop/\ncnfs:tenanted\n'
   smoke_app
   login_curl
   run --separate-stderr "$CNFS" smoke --login --timeout 0
@@ -1370,7 +1370,7 @@ EOF2
 }
 
 @test "smoke in a multi-tenant app: the apex login is a 404; --host checks a tenant's redirect" {
-  PROBE='cnfs:slug\tshop\ncnfs:service\tshop\ncnfs:errors\ton\ncnfs:cognito\thttp://localhost:9000/application/o/shop/\ncnfs:tenanted\n'
+  PROBE='cnfs:slug\tshop\ncnfs:service\tshop\ncnfs:errors\ton\ncnfs:signin\thttp://localhost:9000/application/o/shop/\ncnfs:tenanted\n'
   smoke_app
   LOGIN="404 " run --separate-stderr "$CNFS" smoke --timeout 0
   [ "$status" -eq 0 ]
@@ -1396,7 +1396,7 @@ EOF2
   ! grep -q "printenv" "$CALLS"
   CALLBACK_TO=http://localhost:3000/ run --separate-stderr "$CNFS" smoke --login --timeout 0
   [ "${lines[2]}" = "login"$'\t'"fail"$'\t'"/login-here/callback sent us to http://localhost:3000/, not /me: the sign-in was refused (log/development.log)" ]
-  # A refused sign-in lands on /me with its reason (cognito's after_failure_path)
+  # A refused sign-in lands on /me with its reason (signin's after_failure_path)
   rm -f "$AK_SIGNED_IN"
   ME_ALERT="You are not invited" run --separate-stderr "$CNFS" smoke --login --timeout 0
   [ "${lines[2]}" = "login"$'\t'"fail"$'\t'"the sign-in was refused: You are not invited (log/development.log)" ]

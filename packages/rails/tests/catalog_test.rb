@@ -19,7 +19,7 @@ class CatalogTest < Minitest::Test
     "partitia-tenanted" => { "tenancy" => "multi", "requires" => "partitia-support", "provides" => "tenancy",
                              "tables" => "global", installer: true },
     "partitia-iam" => { "tenancy" => "any", "requires" => "partitia-support", "tables" => "tenant", installer: true },
-    "partitia-cognito" => { "tenancy" => "any", "requires" => "partitia-support", "install_after" => "partitia-iam",
+    "partitia-signin" => { "tenancy" => "any", "requires" => "partitia-support", "install_after" => "partitia-iam",
                             installer: true },
     "partitia-ui" => { "tenancy" => "any", "requires" => "partitia-support", installer: true },
     "appwork-okf" => { "tenancy" => "any", "requires" => "partitia-support", installer: true },
@@ -86,14 +86,14 @@ class CatalogTest < Minitest::Test
 
   # The shipped single and multi recipes name every engine: nothing added, D3's order
   def test_single_and_multi_resolve_as_before
-    r = catalog.resolve(%w[support dev iam cognito])
+    r = catalog.resolve(%w[support dev iam signin])
     assert_equal "single", r.tenancy
     assert_empty r.added
-    assert_equal %w[partitia-support partitia-dev partitia-iam partitia-cognito], names(r.order)
-    r = catalog.resolve(%w[tenanted support dev iam cognito])
+    assert_equal %w[partitia-support partitia-dev partitia-iam partitia-signin], names(r.order)
+    r = catalog.resolve(%w[tenanted support dev iam signin])
     assert_equal "multi", r.tenancy
     assert_equal %w[partitia:tenanted:install partitia:support:install partitia:iam:install
-                    partitia:cognito:install], r.installers
+                    partitia:signin:install], r.installers
   end
 
   def test_requirements_are_added_transitively_after_what_was_asked
@@ -108,9 +108,9 @@ class CatalogTest < Minitest::Test
   def test_install_after_wins_over_requires_and_orders_tenanted_first
     r = catalog.resolve(%w[support iam tenanted])
     assert_equal %w[partitia-tenanted partitia-support partitia-iam], names(r.order)
-    # cognito installs after iam whatever the recipe's order
-    r = catalog.resolve(%w[cognito iam])
-    assert_equal %w[partitia-support partitia-iam partitia-cognito], names(r.order)
+    # signin installs after iam whatever the recipe's order
+    r = catalog.resolve(%w[signin iam])
+    assert_equal %w[partitia-support partitia-iam partitia-signin], names(r.order)
   end
 
   def test_tenancy

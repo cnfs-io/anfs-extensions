@@ -6,7 +6,7 @@
 #
 #   templates:
 #     partitia:
-#       engines: [support, dev, iam, cognito]   # + tenanted for multi
+#       engines: [support, dev, iam, signin]   # + tenanted for multi
 #       telemetry: false                         # optional: no partitia:support:telemetry
 #       tenancy: multi                                     # optional: single or multi
 #       tenants: [acme]                                    # demo tenants (with tenanted)
@@ -24,11 +24,11 @@
 # then db:prepare, then (with tenanted) db:seed provisions the platform database and the demo
 # tenants. The app records its recipe in ./partitia.yml, so
 # `cnfs template apply partitia` in it does the same again; the installers are idempotent, so a
-# second run changes nothing. With iam and cognito it adds /me, the page a sign-in is checked on
+# second run changes nothing. With iam and signin it adds /me, the page a sign-in is checked on
 # (D6), and ends with how the first sign-in goes (root's bootstrap link token). With ui (partitia-ui,
 # D9) it adds the app's Tailwind (tailwindcss-rails) before the installers, then writes the app's
 # layout on partitia-ui's shell (a Phlex layout; `layout: erb` keeps Rails' ERB layout and renders
-# the shell in its body), wires the shell's seams to iam and cognito, makes /me a Phlex view, and
+# the shell in its body), wires the shell's seams to iam and signin, makes /me a Phlex view, and
 # (with tenanted) opens the tenant console in development to this machine. With iam, the app's
 # ApplicationController resolves the signed-in principal on every request (the shell's user menu
 # and engines' screens read it); with appwork-chatter too, chatter's seams are wired to it. A
@@ -274,7 +274,7 @@ def partitia_seeded?
 end
 
 # The page a sign-in is checked on (ROADMAP D6): /me requires sign-in (to the IdP when signed
-# out) and shows who is signed in, from which database. cognito lands there after sign-in, after
+# out) and shows who is signed in, from which database. signin lands there after sign-in, after
 # a failed one (after_failure_path, the reason in the flash) and after signing out (its notice).
 # With partitia-ui (D9) it is a Phlex view in the shell (the layout renders the flash); without,
 # tiny ERB. App-owned: written once, and replaced later only while it is still a version this
@@ -287,8 +287,8 @@ PARTITIA_ME_CONTROLLER = <<~RUBY
     include Partitia::Iam::Authenticatable
 
     def show
-      # A failed sign-in lands here with its reason (cognito's after_failure_path): show it
-      return redirect_to(partitia_cognito.login_path) unless current_user || flash[:alert]
+      # A failed sign-in lands here with its reason (signin's after_failure_path): show it
+      return redirect_to(partitia_signin.login_path) unless current_user || flash[:alert]
 
       # The database the principal was read from: the tenant's, with partitia-tenanted
       @database = Partitia::Iam::Principal.connection_db_config.database if current_user
@@ -308,10 +308,10 @@ PARTITIA_ME_VIEW = <<~ERB
       <dt>Principal</dt><dd id="principal"><%= current_user.to_urn %><%= " (root)" if current_user.root? %></dd>
       <dt>Database</dt><dd id="database"><%= @database %></dd>
     </dl>
-    <%= button_to "Sign out", partitia_cognito.logout_path, method: :delete %>
+    <%= button_to "Sign out", partitia_signin.logout_path, method: :delete %>
   <% else %>
     <h1>Not signed in</h1>
-    <p><%= link_to "Sign in", partitia_cognito.login_path %></p>
+    <p><%= link_to "Sign in", partitia_signin.login_path %></p>
   <% end %>
 ERB
 
@@ -319,13 +319,13 @@ ERB
 PARTITIA_ME_CONTROLLER_PHLEX = <<~RUBY
   # Who is signed in (cnfs new, ROADMAP D6): the page to check a sign-in on, in partitia-ui's
   # shell. Signed in: the principal, its URN and the database it was read from. Not signed in:
-  # after a failed sign-in (cognito's after_failure_path, the reason in flash[:alert]) or after
-  # signing out (cognito's flash[:notice]); anyone else is sent to sign in.
+  # after a failed sign-in (signin's after_failure_path, the reason in flash[:alert]) or after
+  # signing out (signin's flash[:notice]); anyone else is sent to sign in.
   class MeController < ApplicationController
     include Partitia::Iam::Authenticatable
 
     def show
-      return redirect_to(partitia_cognito.login_path) unless current_user || flash[:alert] || flash[:notice]
+      return redirect_to(partitia_signin.login_path) unless current_user || flash[:alert] || flash[:notice]
 
       # The database the principal was read from: the tenant's, with partitia-tenanted
       database = Partitia::Iam::Principal.connection_db_config.database if current_user
@@ -378,7 +378,7 @@ PARTITIA_ME_VIEW_PHLEX = <<~RUBY
           end
         end
         CardFooter do
-          Link(href: partitia_cognito.login_path, variant: :primary, data: { turbo: "false" }) { "Sign in" }
+          Link(href: partitia_signin.login_path, variant: :primary, data: { turbo: "false" }) { "Sign in" }
         end
       end
     end
@@ -398,7 +398,7 @@ PARTITIA_ME_STOCK = {
       include Partitia::Iam::Authenticatable
 
       def show
-        return redirect_to(partitia_cognito.login_path) unless current_user
+        return redirect_to(partitia_signin.login_path) unless current_user
 
         # The database the principal was read from: the tenant's, with partitia-tenanted
         @database = Partitia::Iam::Principal.connection_db_config.database
@@ -413,7 +413,7 @@ PARTITIA_ME_STOCK = {
       <dt>Principal</dt><dd id="principal"><%= current_user.to_urn %><%= " (root)" if current_user.root? %></dd>
       <dt>Database</dt><dd id="database"><%= @database %></dd>
     </dl>
-    <%= button_to "Sign out", partitia_cognito.logout_path, method: :delete %>
+    <%= button_to "Sign out", partitia_signin.logout_path, method: :delete %>
   ERB
 }.freeze
 
@@ -439,7 +439,7 @@ def partitia_app_file(rel, content)
 end
 
 def partitia_me_page
-  return unless partitia_has?("iam", "cognito")
+  return unless partitia_has?("iam", "signin")
 
   # Phlex when the app has partitia-ui and its /me is still ours (or Phlex already); an app that
   # made the ERB page its own keeps it
@@ -458,23 +458,23 @@ def partitia_me_page
   route %(get "me", to: "me#show") unless routes.match?(/["']me#show["']/)
   # Land on it after signing in, after a failed sign-in (its reason) and after signing out (the
   # installer leaves these lines commented, defaulting to "/", where nothing shows the flash)
-  initializer = "config/initializers/partitia_cognito.rb"
+  initializer = "config/initializers/partitia_signin.rb"
   gsub_file initializer,
-            /^# Partitia::Cognito.after_sign_in_path  = "\/"$/,
-            %(Partitia::Cognito.after_sign_in_path  = "/me" # cnfs new: the sign-in check page)
+            /^# Partitia::Signin.after_sign_in_path  = "\/"$/,
+            %(Partitia::Signin.after_sign_in_path  = "/me" # cnfs new: the sign-in check page)
   gsub_file initializer,
-            /^# Partitia::Cognito.after_failure_path  = "\/"$/,
-            %(Partitia::Cognito.after_failure_path  = "/me" # cnfs new: shows why a sign-in failed)
+            /^# Partitia::Signin.after_failure_path  = "\/"$/,
+            %(Partitia::Signin.after_failure_path  = "/me" # cnfs new: shows why a sign-in failed)
   gsub_file initializer,
-            /^# Partitia::Cognito.after_sign_out_path = "\/"$/,
-            %(Partitia::Cognito.after_sign_out_path = "/me" # cnfs new: shows "Signed out")
-  # An initializer from before cognito had the slot has no commented line for it
-  return if File.read(File.join(destination_root, initializer)).match?(/^Partitia::Cognito.after_failure_path/)
+            /^# Partitia::Signin.after_sign_out_path = "\/"$/,
+            %(Partitia::Signin.after_sign_out_path = "/me" # cnfs new: shows "Signed out")
+  # An initializer from before signin had the slot has no commented line for it
+  return if File.read(File.join(destination_root, initializer)).match?(/^Partitia::Signin.after_failure_path/)
 
   append_to_file initializer, <<~RUBY
 
     # cnfs new: a failed sign-in lands on /me, which shows its reason (the flash)
-    Partitia::Cognito.after_failure_path  = "/me"
+    Partitia::Signin.after_failure_path  = "/me"
   RUBY
 end
 
@@ -646,7 +646,7 @@ PARTITIA_ACTOR_WIRING_MARKER = "# cnfs new: the actor wired to partitia-iam"
 
 # Who a request acts as and where a signed-out visitor signs in, once for the shell and every
 # engine (partitia-support's actor seams, config/initializers/partitia_support.rb): the
-# signed-in principal, and cognito's sign-in
+# signed-in principal, and signin's sign-in
 def partitia_actor_wiring
   return unless partitia_has?("iam")
 
@@ -654,13 +654,13 @@ def partitia_actor_wiring
   path = File.join(destination_root, initializer)
   return if File.exist?(path) && File.read(path).include?(PARTITIA_ACTOR_WIRING_MARKER)
 
-  sign_in = if !partitia_has?("cognito")
+  sign_in = if !partitia_has?("signin")
               nil
             elsif partitia_has?("tenanted", "ui")
-              "->(controller_or_view) { controller_or_view.partitia_cognito.login_path unless " \
+              "->(controller_or_view) { controller_or_view.partitia_signin.login_path unless " \
                 "Partitia::Ui.context.call(controller_or_view) == :platform } # the apex has no sign-in"
             else
-              "->(controller_or_view) { controller_or_view.partitia_cognito.login_path }"
+              "->(controller_or_view) { controller_or_view.partitia_signin.login_path }"
             end
   wiring = <<~RUBY
     #{PARTITIA_ACTOR_WIRING_MARKER} (the app's: edit freely)
@@ -675,13 +675,13 @@ def partitia_actor_wiring
   append_to_file initializer, "\n#{wiring}"
 end
 
-PARTITIA_UI_WIRING_MARKER = "# cnfs new: the shell wired to partitia-iam and partitia-cognito"
+PARTITIA_UI_WIRING_MARKER = "# cnfs new: the shell wired to partitia-iam and partitia-signin"
 
 # The shell's sign-out (config/initializers/partitia_ui.rb, partitia:ui:install's) wired to
-# cognito, and /me in the menu; who is signed in and the sign-in link are partitia-support's
+# signin, and /me in the menu; who is signed in and the sign-in link are partitia-support's
 # actor seams (partitia_actor_wiring)
 def partitia_ui_wiring
-  return unless partitia_has?("ui", "iam", "cognito")
+  return unless partitia_has?("ui", "iam", "signin")
 
   initializer = "config/initializers/partitia_ui.rb"
   return if File.read(File.join(destination_root, initializer)).include?(PARTITIA_UI_WIRING_MARKER)
@@ -689,7 +689,7 @@ def partitia_ui_wiring
   append_to_file initializer, <<~RUBY
 
     #{PARTITIA_UI_WIRING_MARKER} (the app's: edit freely)
-    Partitia::Ui.sign_out_path = ->(view) { view.partitia_cognito.logout_path }
+    Partitia::Ui.sign_out_path = ->(view) { view.partitia_signin.logout_path }
     Partitia::Support.navigation.add(:main, :me, context: %i[default tenant], label: "navigation.me",
                                      path: "/me", icon: "user", order: 90)
   RUBY
@@ -758,14 +758,14 @@ def partitia_console_guard
   RUBY
 end
 
-# What the first sign-in needs (cognito fails closed: root claims itself with its link token)
+# What the first sign-in needs (signin fails closed: root claims itself with its link token)
 def partitia_first_sign_in_note
-  return unless partitia_has?("iam", "cognito")
+  return unless partitia_has?("iam", "signin")
 
   tenant = partitia_has?("tenanted") ? " TENANT=#{partitia_tenants.first || '<subdomain>'}" : ""
   host = partitia_has?("tenanted") ? "#{partitia_tenants.first || '<subdomain>'}.localhost" : "localhost"
   say ""
-  say "First sign-in (root claims itself; cognito's policy is invite-only):", :green
+  say "First sign-in (root claims itself; signin's policy is invite-only):", :green
   say "  cnfs up   # brings up and binds its pcm services (its <name>.yml's services:), then serves it"
   say "  cnfs bootstrap#{tenant.empty? ? '' : " --tenant #{partitia_tenants.first || '<subdomain>'}"}   # prints LOGIN_URL=<url with a link token>, single use"
   say "  open LOGIN_URL (http://#{host}:3000/auth/login?link_token=<token>), sign in to Authentik; you land on /me"

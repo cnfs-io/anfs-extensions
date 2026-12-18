@@ -5,7 +5,7 @@
 # partitia.yml; a <name>.yml beside the app is merged over this.
 templates:
   partitia:
-    engines: [tenanted, support, dev, iam, cognito, ui]
+    engines: [tenanted, support, dev, iam, signin, ui]
     # Demo tenants: http://acme.localhost:3000
     tenants: [acme]
   # Every gem the dev template would ask about is answered, so rails new asks nothing

@@ -11,7 +11,7 @@ the Ruby version and the gem list from the repo's `.github/workflows/ci.yml`:
 
 ```sh
 cnfs ci               # every gem in the CI matrix
-cnfs ci iam cognito   # some of them
+cnfs ci iam signin   # some of them
 ```
 
 By hand:

@@ -4,7 +4,7 @@
 # it). Merged over partitia.yml; a <name>.yml beside the app is merged over this.
 templates:
   partitia:
-    engines: [support, dev, iam, cognito, ui]
+    engines: [support, dev, iam, signin, ui]
   # Every gem the dev template would ask about is answered, so rails new asks nothing
   dev:
     gems:

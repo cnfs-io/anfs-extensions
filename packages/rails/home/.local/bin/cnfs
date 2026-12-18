@@ -308,7 +308,7 @@ partitia.tenancy)." \
 cli_cmd "engine check" "Check the repo's gems against the engine contract (cnfs check)" \
   --opt "-a --all: Also list the checks that pass" \
   --table "GEM:gem STATUS:status CHECK:check DETAIL:detail" \
-  --example "cnfs engine check iam cognito --all"
+  --example "cnfs engine check iam signin --all"
 cli_cmd check "Check engines or apps against their layer's contract
 
 An engine (partitia's, appwork's: the prefix of each <prefix>-<dir>.gemspec) against partitia's
@@ -322,7 +322,7 @@ pick the repo's gem dirs (default: every one), else an app by name. Exit 1 if an
   --opt "-a --all: Also list the checks that pass" \
   --table "GEM:gem STATUS:status CHECK:check DETAIL:detail" \
   --example "cnfs check" \
-  --example "cnfs check iam cognito --all" \
+  --example "cnfs check iam signin --all" \
   --example "cnfs check shop  # an app" \
   --example "cnfs check --status=fail"
 cli_cmd ci "Run the repo's CI in a throwaway Linux container
@@ -335,7 +335,7 @@ from the matrix (default: all of it); one that names none is a usage error. Exit
 fail." \
   --table "GEM:gem STATUS:status SPECS:specs LINT:lint" \
   --example "cnfs ci" \
-  --example "cnfs ci 'iam*' cognito"
+  --example "cnfs ci 'iam*' signin"
 cli_cmd test "Run gems' specs or tests here, on the working tree
 
 In each gem's dir, by its framework: RSpec (bundle exec rspec) with a spec/, else Minitest with
@@ -545,7 +545,7 @@ in a recipes repo such as the testbed):
   services: [authentik, telemetry, glitchtip]
 
 cnfs new writes it: the recipe's services:, else a default for each engine
-in the app's Gemfile (partitia-cognito: authentik; partitia-support:
+in the app's Gemfile (partitia-signin: authentik; partitia-support:
 telemetry and glitchtip). Edit it to change them. cnfs up runs pcm up for
 each, then binds each to the app through pcm (pcm bind <service> --as
 cnfs/<app>) for the port it serves on, then serves; cnfs services binds
@@ -553,9 +553,9 @@ them alone. cnfs down leaves them running (they are shared); --services
 stops them.
 
   authentik   an OIDC client for the app, its callback
-              http://CNFS_HOST:<port>/<cognito mount>/callback. The
+              http://CNFS_HOST:<port>/<signin mount>/callback. The
               issuer and client id are checked against the app's config
-              (config/partitia_cognito.yml's development): a difference is
+              (config/partitia_signin.yml's development): a difference is
               a row "mismatch" (exit 1)
   glitchtip   a project, partitia/<app>; its DSN is a secret
   telemetry   points Grafana at partitia-support's dashboards/ dir (once;
@@ -571,7 +571,7 @@ Secrets never reach the screen; they go to CNFS_SECRETS_STORE:
 CNFS_HOST is the host the browser reaches the app and Authentik on (an IP
 as its sslip.io name: cnfs help tenants). Not localhost (another machine's
 browser), the issuer is written to
-config/partitia_cognito.local.yml too, as Authentik's issuer follows the
+config/partitia_signin.local.yml too, as Authentik's issuer follows the
 request's host. cnfs services --down unbinds them and removes what it
 stored.
 TOPIC
@@ -661,7 +661,7 @@ from.
                       tenants (cnfs help tenants)
   CNFS_PORT           The first port cnfs up tries (default 3000);
                       services registers
-                      http://CNFS_HOST:<it>/<cognito mount>/callback, and
+                      http://CNFS_HOST:<it>/<signin mount>/callback, and
                       with tenanted
                       http://<any subdomain>.<the host>:<it>/...
   CNFS_SECRETS_STORE  Where services puts secrets: local (default;
@@ -1685,7 +1685,7 @@ _check_gem() {
     _check fail "§10 CI matrix" "not in .github/workflows/ci.yml's gem matrix"
   fi
 
-  # A dummy with a database (cognito's has none, by design): Minitest's rails/test_help keeps
+  # A dummy with a database (signin's has none, by design): Minitest's rails/test_help keeps
   # its test database on the schema; an engine from before Minitest (spec/), maintain_test_schema!
   if [[ -f "$dir/test/dummy/config/database.yml" ]]; then
     if grep -qsE '^[[:space:]]*require "rails/test_help"|maintain_test_schema!' "$dir/test/test_helper.rb"; then
@@ -2899,7 +2899,7 @@ cmd_gems_key() {
 
 # The services cnfs new writes into an app's <name>.yml, by the engine gem in its Gemfile that
 # talks to them (cli D5: gems don't know pcm). One "gem: services" a line, in the order written.
-CNFS_SERVICE_DEFAULTS='partitia-cognito: authentik
+CNFS_SERVICE_DEFAULTS='partitia-signin: authentik
 partitia-support: telemetry glitchtip'
 
 # The app's <name>.yml: beside it, else the recipes dir's of its name (as a testbed has it).
@@ -2961,8 +2961,8 @@ _new_services() {
 }
 
 # What cnfs services needs, from the app's files, without booting it: its services (the yml's),
-# its slug (as cognito's installer derives it: the module, dasherized), cognito's development
-# issuer and client_id (partitia_cognito.yml, its .local.yml over it, then ENV, as
+# its slug (as signin's installer derives it: the module, dasherized), signin's development
+# issuer and client_id (partitia_signin.yml, its .local.yml over it, then ENV, as
 # anyway_config resolves them), whether it is multi-tenant (partitia-tenanted in its Gemfile)
 # and the checkout partitia-support's dashboards are in. Tagged lines.
 SERVICES_READ='
@@ -2975,12 +2975,12 @@ mod = File.read(File.join(app, "config/application.rb"))[/^\s*module\s+([A-Z]\w*
 slug = mod.gsub(/([A-Z]+)([A-Z][a-z])/, "\\1_\\2").gsub(/([a-z\d])([A-Z])/, "\\1_\\2").downcase.tr("_", "-")
 puts ["cnfs:slug", slug.gsub(/[^a-z0-9_-]/, "-")].join("\t")
 read = ->(f) { File.exist?(f) ? (YAML.safe_load(ERB.new(File.read(f)).result, aliases: true) || {}) : {} }
-cfg = File.join(app, "config/partitia_cognito.yml")
+cfg = File.join(app, "config/partitia_signin.yml")
 if File.exist?(cfg)
-  c = (read.(cfg)["development"] || {}).merge(read.(File.join(app, "config/partitia_cognito.local.yml")))
-  issuer = ENV["PARTITIA_COGNITO_ISSUER"] || c["issuer"]
-  client_id = ENV["PARTITIA_COGNITO_CLIENT_ID"] || c["client_id"]
-  puts ["cnfs:cognito", issuer.to_s, client_id.to_s].join("\t")
+  c = (read.(cfg)["development"] || {}).merge(read.(File.join(app, "config/partitia_signin.local.yml")))
+  issuer = ENV["PARTITIA_SIGNIN_ISSUER"] || c["issuer"]
+  client_id = ENV["PARTITIA_SIGNIN_CLIENT_ID"] || c["client_id"]
+  puts ["cnfs:signin", issuer.to_s, client_id.to_s].join("\t")
 end
 gemfile = File.join(app, "Gemfile")
 gemfile = File.exist?(gemfile) ? File.read(gemfile) : ""
@@ -2998,13 +2998,13 @@ _svc_read() {
   SVC_YML="$yml"
   out="$(ruby -e "$SERVICES_READ" "$app" "$yml" "${RUBY_LOCAL_GEMS_HOME:-$XDG_DATA_HOME/gems}")" ||
     die "could not read $(anfs_display "$app")'s services and settings${yml:+ ($(anfs_display "$yml"))}"
-  SVC_SLUG="" SVC_COGNITO_SET="" SVC_ISSUER="" SVC_CLIENT_ID="" SVC_TENANTED="" SVC_DASHBOARDS=""
+  SVC_SLUG="" SVC_SIGNIN_SET="" SVC_ISSUER="" SVC_CLIENT_ID="" SVC_TENANTED="" SVC_DASHBOARDS=""
   SVC_LIST=()
   while IFS=$'\t' read -r tag a b; do
     case "$tag" in
       cnfs:service) [[ " ${SVC_LIST[*]} " == *" $a "* ]] || SVC_LIST+=("$a") ;;
       cnfs:slug) SVC_SLUG="$a" ;;
-      cnfs:cognito) SVC_COGNITO_SET=1 SVC_ISSUER="$a" SVC_CLIENT_ID="$b" ;;
+      cnfs:signin) SVC_SIGNIN_SET=1 SVC_ISSUER="$a" SVC_CLIENT_ID="$b" ;;
       cnfs:tenanted) SVC_TENANTED=1 ;;
       cnfs:dashboards) SVC_DASHBOARDS="$a" ;;
     esac
@@ -3033,10 +3033,10 @@ _svc_val() {
   return 1
 }
 
-# Where cognito is mounted in the app's routes (default /auth)
-_cognito_mount() {
+# Where signin is mounted in the app's routes (default /auth)
+_signin_mount() {
   local m
-  m="$(sed -nE 's/.*mount[[:space:](]+Partitia::Cognito::Engine[[:space:]]*(=>|,[[:space:]]*at:)[[:space:]]*"([^"]*)".*/\2/p' \
+  m="$(sed -nE 's/.*mount[[:space:](]+Partitia::Signin::Engine[[:space:]]*(=>|,[[:space:]]*at:)[[:space:]]*"([^"]*)".*/\2/p' \
     "$SVC_APP/config/routes.rb" 2>/dev/null | head -n 1 || true)"
   echo "${m:-/auth}"
 }
@@ -3045,12 +3045,12 @@ _cognito_mount() {
 # acme.172-31-16-185.sslip.io), as one regex redirect URI: dots escaped
 _svc_tenant_redirect_regex() {
   local mount host="$APP_HOST"
-  mount="$(_cognito_mount)"
+  mount="$(_signin_mount)"
   printf 'http://[a-z0-9-]+\\.%s:%s%s/callback' "${host//./\\.}" "$CNFS_PORT" "${mount//./\\.}"
 }
 
 _svc_authentik() {
-  local rc=0 args=("slug=$SVC_SLUG" "redirect=http://$APP_HOST:$CNFS_PORT$(_cognito_mount)/callback") note=""
+  local rc=0 args=("slug=$SVC_SLUG" "redirect=http://$APP_HOST:$CNFS_PORT$(_signin_mount)/callback") note=""
   # Multi-tenant: the apex stays a strict redirect, the tenants' subdomains match the regex. On a
   # name: *.localhost resolves to loopback, an IP's sslip.io name (CNFS_IP_DNS) by wildcard DNS; a
   # bare IP (CNFS_IP_DNS=off) has no subdomains, so none are registered
@@ -3065,7 +3065,7 @@ _svc_authentik() {
     _svc_pcm unbind authentik "${args[@]}" || rc=$?
     if [[ $rc -eq 0 ]]; then
       local gone
-      gone="$(_local_delete cognito issuer)" || gone=""
+      gone="$(_local_delete signin issuer)" || gone=""
       _svc_row authentik deprovisioned "slug $SVC_SLUG${gone:+; issuer removed from $gone}"
     else _svc_row authentik failed "pcm unbind authentik exited $rc"; fi
     return 0
@@ -3076,21 +3076,21 @@ _svc_authentik() {
   # Not secrets, and deterministic: the app's committed config should already say the same
   local issuer client_id what="" where=""
   issuer="$(_svc_val ISSUER || true)" client_id="$(_svc_val CLIENT_ID || true)"
-  if [[ -z "$SVC_COGNITO_SET" ]]; then
-    _svc_row authentik provisioned "$issuer (cognito's config not read: the app has no Partitia::Cognito::Config)$note"
+  if [[ -z "$SVC_SIGNIN_SET" ]]; then
+    _svc_row authentik provisioned "$issuer (signin's config not read: the app has no Partitia::Signin::Config)$note"
     return 0
   fi
   # The committed config says localhost; another host's issuer goes in the local file (not a
   # secret, so there whatever CNFS_SECRETS_STORE says), and comes out again on localhost
   if [[ "$APP_HOST" != localhost && -n "$issuer" ]]; then
-    where="$(_local_put cognito issuer "$issuer")" || { _svc_row authentik failed "issuer not written to config/partitia_cognito.local.yml"; return 0; }
+    where="$(_local_put signin issuer "$issuer")" || { _svc_row authentik failed "issuer not written to config/partitia_signin.local.yml"; return 0; }
     SVC_ISSUER="$issuer" note="; issuer in $where$note"
-  elif [[ -n "$(_local_delete cognito issuer)" ]]; then
+  elif [[ -n "$(_local_delete signin issuer)" ]]; then
     # What the app says now, without the local file's
     local issuer_now="$SVC_ISSUER"
     _svc_read "$SVC_APP"
     [[ -n "$SVC_ISSUER" ]] || SVC_ISSUER="$issuer_now"
-    note="; issuer removed from config/partitia_cognito.local.yml$note"
+    note="; issuer removed from config/partitia_signin.local.yml$note"
   fi
   [[ "$issuer" == "$SVC_ISSUER" ]] || what+="issuer ${SVC_ISSUER:-unset}, pcm's $issuer; "
   [[ "$client_id" == "$SVC_CLIENT_ID" ]] || what+="client_id ${SVC_CLIENT_ID:-unset}, pcm's $client_id; "
@@ -3307,7 +3307,7 @@ _up_services() {
 # --- smoke: the D6 acceptance, cheap (curl + pcm exec) -------------------------------------------
 
 # One development boot: the slug (as services has it), the OTel service.name, whether error
-# reporting is on (never the DSN) and cognito's issuer
+# reporting is on (never the DSN) and signin's issuer
 SMOKE_PROBE='
 slug = Rails.application.class.module_parent_name.underscore.dasherize.gsub(/[^a-z0-9_-]/, "-")
 puts ["cnfs:slug", slug].join("\t")
@@ -3317,7 +3317,7 @@ if telemetry
   puts ["cnfs:service", (t.sdk_service_name || ENV["OTEL_SERVICE_NAME"]).to_s].join("\t")
   puts ["cnfs:errors", t.error_reporting? && defined?(Sentry) && Sentry.initialized? ? "on" : "off"].join("\t")
 end
-puts ["cnfs:cognito", Partitia::Cognito::Config.new.issuer.to_s].join("\t") if defined?(Partitia::Cognito::Config)
+puts ["cnfs:signin", Partitia::Signin::Config.new.issuer.to_s].join("\t") if defined?(Partitia::Signin::Config)
 puts "cnfs:tenanted" if defined?(Partitia::Tenanted)
 '
 
@@ -3400,7 +3400,7 @@ _login_challenge() {
 # (state, nonce, code, the token) or the password.
 _smoke_login_flow() {
   local base="$1" token="$2" mount code loc idp ex component to errs next i
-  mount="$(_cognito_mount)"
+  mount="$(_signin_mount)"
   read -r code loc < <(_login_get "$base$mount/login${token:+?link_token=$token}")
   [[ "$code" == 302 ]] || { echo "$mount/login answered $code, not a 302 to the IdP"; return 1; }
   idp="$(sed -nE 's|^(https?://[^/]+).*|\1|p' <<< "$loc")"
@@ -3445,7 +3445,7 @@ _smoke_login_flow() {
   LOGIN_WHO="$(sed -nE 's|.*<dd id="principal"[^>]*>([^<]*)<.*|\1|p' "$LOGIN_JAR.me" | head -n 1)"
   LOGIN_DB="$(sed -nE 's|.*<dd id="database"[^>]*>([^<]*)<.*|\1|p' "$LOGIN_JAR.me" | head -n 1)"
   if [[ -z "$LOGIN_WHO" ]]; then
-    # A refused sign-in lands on /me too (cognito's after_failure_path), with the reason
+    # A refused sign-in lands on /me too (signin's after_failure_path), with the reason
     local alert
     alert="$(sed -nE 's|.*id="alert"[^>]*>([^<]*)<.*|\1|p' "$LOGIN_JAR.me" | head -n 1)"
     if [[ -n "$alert" ]]; then echo "the sign-in was refused: $alert (log/development.log)"
@@ -3519,7 +3519,7 @@ cmd_smoke() {
   cd "$SVC_APP"
   _need_rails
 
-  local probe tag a issuer="" cognito=false errors=off since
+  local probe tag a issuer="" signin=false errors=off since
   probe="$(_smoke_rails "$SMOKE_PROBE")" || die "the app did not boot (bin/rails runner -e development)"
   SMOKE_SLUG="" SMOKE_SERVICE="" SMOKE_ROWS="" SMOKE_FAILED=0 SMOKE_TENANTED=false
   while IFS=$'\t' read -r tag a; do
@@ -3527,7 +3527,7 @@ cmd_smoke() {
       cnfs:slug) SMOKE_SLUG="$a" ;;
       cnfs:service) SMOKE_SERVICE="$a" ;;
       cnfs:errors) errors="$a" ;;
-      cnfs:cognito) cognito=true issuer="$a" ;;
+      cnfs:signin) signin=true issuer="$a" ;;
       cnfs:tenanted) SMOKE_TENANTED=true ;;
     esac
   done <<< "$probe"
@@ -3543,9 +3543,9 @@ cmd_smoke() {
 
   # The sign-in redirect: to the issuer's host, never printing the URL (it carries state and PKCE).
   # On --host when given. A multi-tenant app's apex is no sign-in: there it is a 404.
-  if $cognito; then
+  if $signin; then
     local path location want got base apex=false
-    path="$(_cognito_mount)/login"
+    path="$(_signin_mount)/login"
     base="$(_smoke_base "$url")" || exit
     if $SMOKE_TENANTED && [[ -z "${CLI_OPT[host]:-}" ]]; then apex=true; fi
     read -r code location < <(curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' --max-time 15 "$base$path" || echo 000)
@@ -3565,13 +3565,13 @@ cmd_smoke() {
       _smoke_row "$path" fail "$code, not a 302 to the IdP"
     fi
   else
-    _smoke_row /auth/login skip "no partitia-cognito in the app"
+    _smoke_row /auth/login skip "no partitia-signin in the app"
   fi
 
   # A real sign-in, when asked for
   if ${CLI_OPT[login]:-false}; then
-    if $cognito; then _smoke_login "$url"
-    else _smoke_row login fail "no partitia-cognito in the app"; fi
+    if $signin; then _smoke_login "$url"
+    else _smoke_row login fail "no partitia-signin in the app"; fi
   fi
 
   # A forced error, counted in GlitchTip before and after. The async rows: status and detail,
