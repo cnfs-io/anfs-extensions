@@ -48,10 +48,10 @@ stub() {
   chmod +x "$BATS_TEST_TMPDIR/bin/$1"
 }
 
-# An engine at $HOME/eng with a spec/dummy app
+# An engine at $HOME/eng with a test/dummy app
 engine() {
-  mkdir -p "$HOME/eng/lib/eng" "$HOME/eng/spec/dummy/config" "$HOME/eng/spec/dummy/app/models"
-  touch "$HOME/eng/spec/dummy/config/application.rb"
+  mkdir -p "$HOME/eng/lib/eng" "$HOME/eng/test/dummy/config" "$HOME/eng/test/dummy/app/models"
+  touch "$HOME/eng/test/dummy/config/application.rb"
 }
 
 @test "help lists the commands, and an unknown one is a usage error" {
@@ -370,8 +370,8 @@ EOF2
   engine
   cd "$HOME/eng/lib/eng"
   run "$CNFS" path
-  [ "$output" = "$HOME/eng/spec/dummy" ]
-  cd "$HOME/eng/spec/dummy/app/models"
+  [ "$output" = "$HOME/eng/test/dummy" ]
+  cd "$HOME/eng/test/dummy/app/models"
   run "$CNFS" path
   [ "$output" = "$HOME/eng" ]
   cd "$HOME"
@@ -513,19 +513,19 @@ recipe_config() {
 
 @test "server runs bin/dev with BINDING and PORT, from an engine's dummy" {
   engine
-  mkdir -p "$HOME/eng/spec/dummy/bin"
-  cat > "$HOME/eng/spec/dummy/bin/dev" <<'EOF'
+  mkdir -p "$HOME/eng/test/dummy/bin"
+  cat > "$HOME/eng/test/dummy/bin/dev" <<'EOF'
 #!/usr/bin/env bash
 echo "bin/dev $PWD $BINDING $PORT" >> "$CALLS"
 EOF
-  chmod +x "$HOME/eng/spec/dummy/bin/dev"
+  chmod +x "$HOME/eng/test/dummy/bin/dev"
   cd "$HOME/eng"
   run "$CNFS" server 4123
   [ "$status" -eq 0 ]
-  [ "$(cat "$CALLS")" = "bin/dev $HOME/eng/spec/dummy 0.0.0.0 4123" ]
+  [ "$(cat "$CALLS")" = "bin/dev $HOME/eng/test/dummy 0.0.0.0 4123" ]
   : > "$CALLS"
   CNFS_BIND=127.0.0.1 run "$CNFS" s 4124
-  [ "$(cat "$CALLS")" = "bin/dev $HOME/eng/spec/dummy 127.0.0.1 4124" ]
+  [ "$(cat "$CALLS")" = "bin/dev $HOME/eng/test/dummy 127.0.0.1 4124" ]
   # The URL it says is the browser's: CNFS_HOST
   CNFS_HOST=172.31.16.185 run "$CNFS" s 4124
   [[ "$output" == *"on http://172-31-16-185.sslip.io:4124 (bound to 0.0.0.0)"* ]]
@@ -641,9 +641,9 @@ check_repo() {
   local g
   mkdir -p "$HOME/eng/.github/workflows"
   printf 'jobs:\n  test:\n    strategy:\n      matrix:\n        gem: [ good ]\n' > "$HOME/eng/.github/workflows/ci.yml"
-  # good: Minitest's test/dummy; bad: an older engine's spec/dummy
-  mkdir -p "$HOME/eng/good/test/dummy/config" "$HOME/eng/bad/spec/dummy/config"
-  touch "$HOME/eng/good/test/dummy/config/database.yml" "$HOME/eng/bad/spec/dummy/config/database.yml"
+  # good: a test/dummy and a test_helper that keeps its schema; bad: a test/dummy and no test_helper
+  mkdir -p "$HOME/eng/good/test/dummy/config" "$HOME/eng/bad/test/dummy/config"
+  touch "$HOME/eng/good/test/dummy/config/database.yml" "$HOME/eng/bad/test/dummy/config/database.yml"
   for g in good bad; do
     mkdir -p "$HOME/eng/$g/lib/partitia/$g" "$HOME/eng/$g/app/views/things"
   done
@@ -1493,13 +1493,13 @@ EOF2
   [[ "$stderr" == *"next: cnfs smoke --host acme.localhost"* ]]
 }
 
-# A repo of gems one and two (with specs), a CI workflow naming them, and a bundle and mise that
-# record how they were run: bundle prints rspec's or RuboCop's summary, failing for $FAIL_GEM
+# A repo of gems one and two (with tests), a CI workflow naming them, and a bundle and mise that
+# record how they were run: bundle prints Minitest's or RuboCop's summary, failing for $FAIL_GEM
 gems_repo() {
   ci_repo
   local g
   for g in one two; do
-    mkdir -p "$HOME/repo/$g/spec" "$HOME/repo/$g/lib/$g"
+    mkdir -p "$HOME/repo/$g/test" "$HOME/repo/$g/lib/$g"
     touch "$HOME/repo/$g/x-$g.gemspec"
   done
   stub mise <<'EOF'
@@ -1512,9 +1512,9 @@ g="${PWD##*/}"
 echo "bundle $* in $g RUBYLIB=${RUBYLIB-unset}" >> "$CALLS"
 rc=0; [[ "$g" != "${FAIL_GEM:-}" ]] || rc=1
 case "$2" in
-  rspec)
-    if [[ $rc -eq 0 ]]; then echo "3 examples, 0 failures"
-    else printf 'rspec ./spec/models/x_spec.rb:12 # X works\n3 examples, 1 failure\n'; fi ;;
+  rake)
+    if [[ $rc -eq 0 ]]; then echo "3 runs, 6 assertions, 0 failures, 0 errors, 0 skips"
+    else printf 'rails test test/models/x_test.rb:12\n3 runs, 6 assertions, 1 failures, 0 errors, 0 skips\n'; fi ;;
   rubocop)
     if [[ $rc -eq 0 ]]; then echo "9 files inspected, no offenses detected"
     else echo "9 files inspected, 2 offenses detected"; fi ;;
@@ -1611,22 +1611,22 @@ EOF2
   [[ "$stderr" == *"brakeman is not installed"* ]]
 }
 
-@test "test runs rspec in the gem you are in, under the CI Ruby, without gem-local's RUBYLIB" {
+@test "test runs Minitest in the gem you are in, under the CI Ruby, without gem-local's RUBYLIB" {
   gems_repo
   cd "$HOME/repo/one/lib"
   run --separate-stderr "$CNFS" test
   [ "$status" -eq 0 ]
-  [[ "$output" == "one"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"-"$'\t'[0-9]*.[0-9]s ]]
-  [ "$(cat "$CALLS")" = "mise exec ruby@4.0.7 --"$'\n'"bundle exec rspec in one RUBYLIB=unset" ]
+  [[ "$output" == "one"$'\t'"passed"$'\t'"3 runs, 6 assertions, 0 failures, 0 errors, 0 skips"$'\t'"-"$'\t'[0-9]*.[0-9]s ]]
+  [ "$(cat "$CALLS")" = "mise exec ruby@4.0.7 --"$'\n'"bundle exec rake test in one RUBYLIB=unset" ]
   [[ "$stderr" == *"Ruby 4.0.7: one"* ]]
-  [ -f "$XDG_STATE_HOME/cnfs/test/one.rspec.log" ]
+  [ -f "$XDG_STATE_HOME/cnfs/test/one.test.log" ]
   # In the repo, outside a gem: all of the matrix; --rubocop runs RuboCop too
   cd "$HOME/repo"
   : > "$CALLS"
   run --separate-stderr "$CNFS" test --rubocop
   [ "$status" -eq 0 ]
-  [[ "${lines[0]}" == "one"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"no offenses"$'\t'[0-9]*.[0-9]s ]]
-  [[ "${lines[1]}" == "two"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"no offenses"$'\t'[0-9]*.[0-9]s ]]
+  [[ "${lines[0]}" == "one"$'\t'"passed"$'\t'"3 runs, 6 assertions, 0 failures, 0 errors, 0 skips"$'\t'"no offenses"$'\t'[0-9]*.[0-9]s ]]
+  [[ "${lines[1]}" == "two"$'\t'"passed"$'\t'"3 runs, 6 assertions, 0 failures, 0 errors, 0 skips"$'\t'"no offenses"$'\t'[0-9]*.[0-9]s ]]
   grep -qx "bundle exec rubocop in two RUBYLIB=unset" "$CALLS"
   # CNFS_RUBY wins over the workflow's
   : > "$CALLS"
@@ -1634,18 +1634,18 @@ EOF2
   grep -qx "mise exec ruby@4.0.6 --" "$CALLS"
 }
 
-@test "test and lint: a failure is a row, the failed examples and the log on stderr, exit 1" {
+@test "test and lint: a failure is a row, the failed tests and the log on stderr, exit 1" {
   gems_repo
   cd "$HOME/repo"
   FAIL_GEM=two run --separate-stderr "$CNFS" test
   [ "$status" -eq 1 ]
-  [[ "${lines[1]}" == "two"$'\t'"failed"$'\t'"3 examples, 1 failure"$'\t'"-"$'\t'[0-9]*.[0-9]s ]]
-  [[ "$stderr" == *"two: rspec failed (~/.local/state/cnfs/test/two.rspec.log)"* ]]
-  [[ "$stderr" == *"rspec ./spec/models/x_spec.rb:12 # X works"* ]]
+  [[ "${lines[1]}" == "two"$'\t'"failed"$'\t'"3 runs, 6 assertions, 1 failures, 0 errors, 0 skips"$'\t'"-"$'\t'[0-9]*.[0-9]s ]]
+  [[ "$stderr" == *"two: tests failed (~/.local/state/cnfs/test/two.test.log)"* ]]
+  [[ "$stderr" == *"rails test test/models/x_test.rb:12"* ]]
   FAIL_GEM=one run --separate-stderr "$CNFS" lint one
   [ "$status" -eq 1 ]
   [[ "$output" == "one"$'\t'"failed"$'\t'"-"$'\t'"2 offenses"$'\t'[0-9]*.[0-9]s ]]
-  ! grep -q 'rspec' <(grep "in one" "$CALLS" | tail -n 1)
+  ! grep -q 'rake test' <(grep "in one" "$CALLS" | tail -n 1)
   # bin/rubocop when the gem has one
   mkdir -p one/bin
   printf '#!/usr/bin/env bash\necho "bin/rubocop RUBYLIB=${RUBYLIB-unset}" >> "$CALLS"\necho "1 file inspected, no offenses detected"\n' > one/bin/rubocop
@@ -1660,9 +1660,9 @@ EOF2
   stub bundle <<'EOF2'
 g="${PWD##*/}"
 case "$2" in
-  rspec)
-    if [[ "$g" == two ]]; then printf 'rspec ./spec/x_spec.rb:1 # X\n5 examples, 1 failure, 2 pending\n'; exit 1; fi
-    echo "3 examples, 0 failures, 1 pending" ;;
+  rake)
+    if [[ "$g" == two ]]; then printf 'rails test test/x_test.rb:1\n5 runs, 9 assertions, 1 failures, 0 errors, 2 skips\n'; exit 1; fi
+    echo "3 runs, 6 assertions, 0 failures, 0 errors, 1 skips" ;;
   rubocop) echo "9 files inspected, 2 offenses detected"; exit 1 ;;
 esac
 EOF2
@@ -1690,7 +1690,7 @@ EOF2
   # --json: one document, the rows' array (time added); the totals line on stderr
   ANFS_TABLE= run --separate-stderr "$CNFS" test --json
   [ "${#lines[@]}" -eq 1 ]
-  [[ "${lines[0]}" == '[{"gem":"one","status":"passed","specs":"3 examples, 0 failures, 1 pending","lint":null,"time":"'* ]]
+  [[ "${lines[0]}" == '[{"gem":"one","status":"passed","specs":"3 runs, 6 assertions, 0 failures, 0 errors, 1 skips","lint":null,"time":"'* ]]
   [[ "$stderr" == *"Total: 2 gems, 8 examples, 1 failure, 3 pending; 1 failed, in "* ]]
   # --summary: the totals alone on stdout; with --json one object
   run --separate-stderr "$CNFS" test --summary
@@ -1720,18 +1720,17 @@ EOF2
   [ "$status" -eq 64 ]
 }
 
-@test "test: Minitest for a test/ with no spec/ (bin/rails test, else rake test), in the same columns and totals" {
+@test "test: bin/rails test when the gem has one, else rake test; failures and errors counted" {
   gems_repo
   stub bundle <<'EOF2'
 g="${PWD##*/}"
 echo "bundle $* in $g" >> "$CALLS"
-case "$2" in
-  rspec) echo "3 examples, 0 failures, 1 pending" ;;
-  rake) echo "4 runs, 9 assertions, 0 failures, 0 errors, 1 skips" ;;
+case "$g" in
+  one) echo "3 runs, 6 assertions, 0 failures, 0 errors, 1 skips" ;;
+  *) echo "4 runs, 9 assertions, 0 failures, 0 errors, 1 skips" ;;
 esac
 EOF2
   cd "$HOME/repo"
-  mv two/spec two/test
   run --separate-stderr "$CNFS" test
   [ "$status" -eq 0 ]
   [[ "${lines[1]}" == "two"$'\t'"passed"$'\t'"4 runs, 9 assertions, 0 failures, 0 errors, 1 skips"$'\t'"-"$'\t'* ]]
@@ -1750,52 +1749,83 @@ EOF2
   [[ "$stderr" == *"Total: 1 gem, 4 examples, 1 failure, 0 pending, 1 error; 1 failed, in "* ]]
 }
 
+@test "test: a gem on RSpec (.rspec, or a spec/**/*_spec.rb) fails, not run: convert it to Minitest" {
+  gems_repo
+  cd "$HOME/repo"
+  touch two/.rspec
+  run --separate-stderr "$CNFS" test
+  [ "$status" -eq 1 ]
+  [[ "${lines[0]}" == "one"$'\t'"passed"* ]]
+  [[ "${lines[1]}" == "two"$'\t'"failed"$'\t'"RSpec: not supported"$'\t'"-"$'\t'* ]]
+  [[ "$stderr" == *"two: RSpec is not supported (.rspec or spec/**/*_spec.rb); convert it to Minitest (partitia support D10)"* ]]
+  ! grep -q "in two" "$CALLS"
+  ! grep -q rspec "$CALLS"
+  # A spec file alone, with no .rspec, is RSpec too
+  rm two/.rspec
+  mkdir -p two/spec/models && touch two/spec/models/x_spec.rb
+  run --separate-stderr "$CNFS" test two
+  [ "$status" -eq 1 ]
+  [[ "$output" == "two"$'\t'"failed"$'\t'"RSpec: not supported"* ]]
+}
+
+@test "test: a leftover spec/ of logs or a database is not RSpec; the gem's Minitest runs" {
+  gems_repo
+  cd "$HOME/repo"
+  mkdir -p two/spec/dummy/log two/spec/dummy/db
+  touch two/spec/dummy/log/test.log two/spec/dummy/db/test.sqlite3
+  run --separate-stderr "$CNFS" test two
+  [ "$status" -eq 0 ]
+  [[ "$output" == "two"$'\t'"passed"$'\t'"3 runs, 6 assertions, 0 failures, 0 errors, 0 skips"* ]]
+  grep -qx "bundle exec rake test in two RUBYLIB=unset" "$CALLS"
+  ! grep -q rspec "$CALLS"
+}
+
 @test "test in a repo of apps (the testbed): its apps, or the app you are in" {
   ci_repo
   rm -f "$HOME/repo/.github/workflows/ci.yml"
   local a
   for a in chat multi; do
-    mkdir -p "$HOME/repo/$a/config" "$HOME/repo/$a/spec/models"
+    mkdir -p "$HOME/repo/$a/config" "$HOME/repo/$a/test/models"
     touch "$HOME/repo/$a/Gemfile" "$HOME/repo/$a/config/application.rb"
   done
   mkdir -p "$HOME/repo/docs"
   stub bundle <<'EOF2'
 echo "bundle $* in ${PWD##*/}" >> "$CALLS"
-echo "2 examples, 0 failures"
+echo "2 runs, 4 assertions, 0 failures, 0 errors, 0 skips"
 EOF2
   cd "$HOME/repo"
   run --separate-stderr "$CNFS" test
   [ "$status" -eq 0 ]
   [[ "${lines[0]}" == "chat"$'\t'"passed"* && "${lines[1]}" == "multi"$'\t'"passed"* ]]
   [ "${#lines[@]}" -eq 2 ]
-  cd multi/spec/models
+  cd multi/test/models
   : > "$CALLS"
   run --separate-stderr "$CNFS" test
   [ "$status" -eq 0 ]
-  [ "$(cat "$CALLS")" = "bundle exec rspec in multi" ]
+  [ "$(cat "$CALLS")" = "bundle exec rake test in multi" ]
   run --separate-stderr "$CNFS" test chat
   [[ "$output" == "chat"$'\t'"passed"* ]]
 }
 
 @test "test takes gems from the repo, else the catalog by name; one that is neither is a usage error" {
   gems_repo
-  mkdir -p "$HOME/src/appwork-crm/spec" "$HOME/gems"
+  mkdir -p "$HOME/src/appwork-crm/test" "$HOME/gems"
   touch "$HOME/src/appwork-crm/appwork-crm.gemspec"
   ln -s "$HOME/src/appwork-crm" "$HOME/gems/appwork-crm"
   export RUBY_LOCAL_GEMS_HOME="$HOME/gems"
   cd "$HOME/repo"
   run --separate-stderr "$CNFS" test 't*' crm
   [ "$status" -eq 0 ]
-  [[ "${lines[0]}" == "two"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"-"$'\t'[0-9]*.[0-9]s ]]
-  [[ "${lines[1]}" == "appwork-crm"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"-"$'\t'[0-9]*.[0-9]s ]]
+  [[ "${lines[0]}" == "two"$'\t'"passed"$'\t'"3 runs, 6 assertions, 0 failures, 0 errors, 0 skips"$'\t'"-"$'\t'[0-9]*.[0-9]s ]]
+  [[ "${lines[1]}" == "appwork-crm"$'\t'"passed"$'\t'"3 runs, 6 assertions, 0 failures, 0 errors, 0 skips"$'\t'"-"$'\t'[0-9]*.[0-9]s ]]
   run "$CNFS" test nope
   [ "$status" -eq 64 ]
   [[ "$output" == *"nope names no gem here (one two) nor in the catalog"* ]]
-  # A gem with no spec/ is said, not failed
-  rmdir one/spec
+  # A gem with no test/ is said, not failed
+  rmdir one/test
   run --separate-stderr "$CNFS" test one
   [ "$status" -eq 0 ]
-  [[ "$output" == "one"$'\t'"passed"$'\t'"no spec/ or test/"$'\t'"-"$'\t'[0-9]*.[0-9]s ]]
+  [[ "$output" == "one"$'\t'"passed"$'\t'"no test/"$'\t'"-"$'\t'[0-9]*.[0-9]s ]]
 }
 
 
@@ -1951,8 +1981,8 @@ EOF2
 @test "up takes an engine by name (its dummy) or an app in CNFS_APPS_HOME, from anywhere" {
   web_app
   engine
-  cp "$HOME/web/bin/rails" "$HOME/eng/spec/dummy/bin-rails"
-  mkdir -p "$HOME/eng/spec/dummy/bin" && mv "$HOME/eng/spec/dummy/bin-rails" "$HOME/eng/spec/dummy/bin/rails"
+  cp "$HOME/web/bin/rails" "$HOME/eng/test/dummy/bin-rails"
+  mkdir -p "$HOME/eng/test/dummy/bin" && mv "$HOME/eng/test/dummy/bin-rails" "$HOME/eng/test/dummy/bin/rails"
   touch "$HOME/eng/appwork-eng.gemspec"
   mkdir -p "$HOME/gems" && ln -s "$HOME/eng" "$HOME/gems/appwork-eng"
   export RUBY_LOCAL_GEMS_HOME="$HOME/gems" CNFS_APPS_HOME="$HOME/apps"
@@ -1961,7 +1991,7 @@ EOF2
   echo "$stderr"
   [ "$status" -eq 0 ]
   run "$CNFS" ps --columns=app,dir
-  [ "$output" = "eng"$'\t'"~/eng/spec/dummy" ]
+  [ "$output" = "eng"$'\t'"~/eng/test/dummy" ]
   "$CNFS" down eng
   mv "$HOME/web" "$HOME/apps/web"
   run --separate-stderr "$CNFS" up -d web
@@ -2135,14 +2165,14 @@ EOF2
 # An engine "eng" in the catalog with a dummy; bin/rails, bin/rake and bundle record where they ran
 pass_engine() {
   engine
-  mkdir -p "$HOME/eng/spec/dummy/bin" "$HOME/gems"
+  mkdir -p "$HOME/eng/test/dummy/bin" "$HOME/gems"
   touch "$HOME/eng/appwork-eng.gemspec" "$HOME/eng/Gemfile"
   ln -s "$HOME/eng" "$HOME/gems/appwork-eng"
   export RUBY_LOCAL_GEMS_HOME="$HOME/gems" RUBYLIB=/person
   local t
   for t in rails rake; do
-    printf '#!/usr/bin/env bash\necho "bin/%s $* in $PWD RUBYLIB=${RUBYLIB-unset}" >> "$CALLS"\n' "$t" > "$HOME/eng/spec/dummy/bin/$t"
-    chmod +x "$HOME/eng/spec/dummy/bin/$t"
+    printf '#!/usr/bin/env bash\necho "bin/%s $* in $PWD RUBYLIB=${RUBYLIB-unset}" >> "$CALLS"\n' "$t" > "$HOME/eng/test/dummy/bin/$t"
+    chmod +x "$HOME/eng/test/dummy/bin/$t"
   done
   stub bundle <<'EOF2'
 echo "bundle $* in $PWD RUBYLIB=${RUBYLIB-unset}" >> "$CALLS"
@@ -2154,25 +2184,25 @@ EOF2
   cd "$HOME"
   run "$CNFS" rails eng -- routes -g x
   [ "$status" -eq 0 ]
-  [ "$(cat "$CALLS")" = "bin/rails routes -g x in $HOME/eng/spec/dummy RUBYLIB=unset" ]
+  [ "$(cat "$CALLS")" = "bin/rails routes -g x in $HOME/eng/test/dummy RUBYLIB=unset" ]
   : > "$CALLS"
   run "$CNFS" rake eng -- -T
-  [ "$(cat "$CALLS")" = "bin/rake -T in $HOME/eng/spec/dummy RUBYLIB=unset" ]
+  [ "$(cat "$CALLS")" = "bin/rake -T in $HOME/eng/test/dummy RUBYLIB=unset" ]
   : > "$CALLS"
-  run "$CNFS" bundle appwork-eng -- exec rspec --tag x
-  [ "$(cat "$CALLS")" = "bundle exec rspec --tag x in $HOME/eng RUBYLIB=unset" ]
+  run "$CNFS" bundle appwork-eng -- exec rake test TESTOPTS=-v
+  [ "$(cat "$CALLS")" = "bundle exec rake test TESTOPTS=-v in $HOME/eng RUBYLIB=unset" ]
   # Without a target: where you are; without --, a first word that names one is it
   cd "$HOME/eng/lib/eng"
   : > "$CALLS"
   run "$CNFS" rails -- about
-  [ "$(cat "$CALLS")" = "bin/rails about in $HOME/eng/spec/dummy RUBYLIB=unset" ]
+  [ "$(cat "$CALLS")" = "bin/rails about in $HOME/eng/test/dummy RUBYLIB=unset" ]
   : > "$CALLS"
   run "$CNFS" bundle outdated
   [ "$(cat "$CALLS")" = "bundle outdated in $HOME/eng RUBYLIB=unset" ]
   : > "$CALLS"
   cd "$HOME"
   run "$CNFS" rails eng db:migrate
-  [ "$(cat "$CALLS")" = "bin/rails db:migrate in $HOME/eng/spec/dummy RUBYLIB=unset" ]
+  [ "$(cat "$CALLS")" = "bin/rails db:migrate in $HOME/eng/test/dummy RUBYLIB=unset" ]
   run "$CNFS" rails eng other -- x
   [ "$status" -eq 64 ]
 }
@@ -2356,7 +2386,7 @@ EOF2
   cd "$HOME/eng/lib/eng"
   run "$CNFS" cd
   [ "$status" -eq 0 ]
-  [ "$output" = "$HOME/eng/spec/dummy" ]
+  [ "$output" = "$HOME/eng/test/dummy" ]
 }
 
 # pcm, curl and bundle for cnfs gems: pcm up makes gemstash healthy (curl answers its /health),
@@ -2542,8 +2572,8 @@ EOF2
   release_repo
   run --separate-stderr "$CNFS" release --patch -m "Chorus-Item: x-1"
   [ "$status" -eq 0 ]
-  # The checks, in the gems' dirs: rspec, rubocop, brakeman and bundler-audit
-  grep -qx "bundle exec rspec in one RUBYLIB=unset" "$CALLS"
+  # The checks, in the gems' dirs: tests, rubocop, brakeman and bundler-audit
+  grep -qx "bundle exec rake test in one RUBYLIB=unset" "$CALLS"
   grep -qx "bundle exec rubocop in two RUBYLIB=unset" "$CALLS"
   grep -q "^brakeman .* $HOME/repo/one/test/dummy" "$CALLS"
   [ "$(cat VERSION)" = 0.1.1 ]

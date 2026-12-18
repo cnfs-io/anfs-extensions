@@ -267,8 +267,8 @@ what the other commands take as a target." \
   --example "cnfs ls 'test*' --json"
 cli_cmd path "An app's dir, or an engine's dummy (and back); cd goes there
 
-With an app's name: its dir in CNFS_APPS_HOME. Without: in an engine's dummy (test/dummy, or
-spec/dummy in an older engine), the engine's root; elsewhere in an engine, its dummy. cnfs cd changes to it,
+With an app's name: its dir in CNFS_APPS_HOME. Without: in an engine's dummy (test/dummy),
+the engine's root; elsewhere in an engine, its dummy. cnfs cd changes to it,
 through the shell function (~/.config/sh/20-tools/cnfs.sh); without the function, cd prints
 it as path does." \
   --alias cd \
@@ -336,16 +336,17 @@ fail." \
   --table "GEM:gem STATUS:status SPECS:specs LINT:lint" \
   --example "cnfs ci" \
   --example "cnfs ci 'iam*' signin"
-cli_cmd test "Run gems' specs or tests here, on the working tree
+cli_cmd test "Run gems' tests here, on the working tree
 
-In each gem's dir, by its framework: RSpec (bundle exec rspec) with a spec/, else Minitest with
-a test/ (bin/rails test, else bundle exec rake test); under the repo's CI Ruby (ci.yml's
+In each gem's dir, Minitest with a test/ (bin/rails test, else bundle exec rake test); a gem
+with RSpec (.rspec, or spec/**/*_spec.rb) fails: RSpec is not supported, convert it to
+Minitest (partitia support D10). Under the repo's CI Ruby (ci.yml's
 RUBY_VERSION, else CNFS_RUBY, through mise) and with gem-local's RUBYLIB unset, so the bundle
 decides what loads: GEM STATUS SPECS LINT, as ci (SPECS is Minitest's runs line for it).
 Patterns pick the repo's gems (its CI matrix, else every gem dir; in a repo of apps, as the
 testbed, its apps), else engines in the catalog (gem-local's links); none: the gem or app you
-are in, else all of them. Output in CNFS_STATE_HOME/test/<gem>.rspec.log (.test.log); a
-failure names the failed examples. TIME is the gem's. After the table, the totals: gems,
+are in, else all of them. Output in CNFS_STATE_HOME/test/<gem>.test.log; a failure names
+the failed tests. TIME is the gem's. After the table, the totals: gems,
 examples, failures, pending, RuboCop offenses, wall time (on stderr when piped or --json).
 --summary: the totals alone on stdout (--json: one object, no rows). Exit 1 if any fail." \
   --opt "-r --rubocop: Also run RuboCop (bin/rubocop, else bundle exec rubocop)" \
@@ -365,7 +366,7 @@ CNFS_STATE_HOME/test/<gem>.rubocop.log. Exit 1 if any fail." \
   --example "cnfs lint 'c*'"
 cli_cmd audit "Run Brakeman and bundler-audit on gems or apps, here
 
-Brakeman on each gem's app: an engine's through its dummy (test/dummy, else spec/dummy) with the
+Brakeman on each gem's app: an engine's through its dummy (test/dummy) with the
 engine added (brakeman <dummy> --add-engines-path <engine>), an app's own; a gem with neither
 has no Rails code to scan. Accepted findings are in the gem's config/brakeman.ignore, each
 with a note (brakeman -I writes it). bundler-audit on its Gemfile.lock, the advisory database
@@ -708,7 +709,7 @@ _apps_home() {
 }
 
 # The Rails app nearest $PWD, walking up: a dir with config/application.rb, or an engine root's
-# spec/dummy (test/dummy). Prints its absolute path; fails when there is none.
+# test/dummy. Prints its absolute path; fails when there is none.
 _app_dir() {
   local dir="$PWD"
   while :; do
@@ -716,13 +717,10 @@ _app_dir() {
       echo "$dir"
       return 0
     fi
-    local dummy
-    for dummy in spec/dummy test/dummy; do
-      if [[ -f "$dir/$dummy/config/application.rb" ]]; then
-        echo "$dir/$dummy"
-        return 0
-      fi
-    done
+    if [[ -f "$dir/test/dummy/config/application.rb" ]]; then
+      echo "$dir/test/dummy"
+      return 0
+    fi
     [[ "$dir" != / ]] || return 1
     dir="$(dirname "$dir")"
   done
@@ -919,7 +917,7 @@ _servers_dir() {
 # An app dir's display name: an engine's dummy is the engine's
 _app_name() {
   case "$1" in
-    */spec/dummy | */test/dummy) local e="${1%/*/dummy}"; echo "${e##*/}" ;;
+    */test/dummy) local e="${1%/*/dummy}"; echo "${e##*/}" ;;
     *) echo "${1##*/}" ;;
   esac
 }
@@ -983,15 +981,13 @@ _engine_dir() {
 # you are in
 _app_target() {
   [[ $# -gt 0 && -n "$1" ]] || { _in_app; return; }
-  local dir d
+  local dir
   [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || anfs_fail "$CLI_EX_USAGE" "not a target: $1"
   dir="$(_apps_home)/$1"
   if [[ -f "$dir/config/application.rb" ]]; then echo "$dir"; return 0; fi
   if dir="$(_engine_dir "$1")"; then
-    for d in spec/dummy test/dummy; do
-      [[ -f "$dir/$d/config/application.rb" ]] && { echo "$dir/$d"; return 0; }
-    done
-    die "engine $1 ($(anfs_display "$dir")) has no spec/dummy or test/dummy"
+    [[ -f "$dir/test/dummy/config/application.rb" ]] && { echo "$dir/test/dummy"; return 0; }
+    die "engine $1 ($(anfs_display "$dir")) has no test/dummy"
   fi
   die "no app $1 in $(anfs_display "$(_apps_home)"), nor an engine of that name (cnfs ls)"
 }
@@ -1014,7 +1010,7 @@ _server_cmd() {
 # The app bundles a gem (an engine's dummy: in the engine's Gemfile.lock)
 _app_bundles() {
   local app="$1" lock=/dev/null
-  case "$app" in */spec/dummy | */test/dummy) lock="${app%/*/dummy}/Gemfile.lock" ;; esac
+  case "$app" in */test/dummy) lock="${app%/*/dummy}/Gemfile.lock" ;; esac
   grep -qs "^    $2 (" "$app/Gemfile.lock" "$lock"
 }
 
@@ -1686,18 +1682,12 @@ _check_gem() {
   fi
 
   # A dummy with a database (signin's has none, by design): Minitest's rails/test_help keeps
-  # its test database on the schema; an engine from before Minitest (spec/), maintain_test_schema!
+  # its test database on the schema
   if [[ -f "$dir/test/dummy/config/database.yml" ]]; then
     if grep -qsE '^[[:space:]]*require "rails/test_help"|maintain_test_schema!' "$dir/test/test_helper.rb"; then
       _check ok "§10 test schema"
     else
       _check fail "§10 test schema" "test/test_helper.rb lacks require \"rails/test_help\" (it keeps the test database on the schema)"
-    fi
-  elif [[ -f "$dir/spec/dummy/config/database.yml" ]]; then
-    if grep -qs 'maintain_test_schema!' "$dir/spec/rails_helper.rb"; then
-      _check ok "§10 test schema"
-    else
-      _check fail "§10 test schema" "spec/rails_helper.rb lacks ActiveRecord::Migration.maintain_test_schema!"
     fi
   fi
 
@@ -1764,7 +1754,6 @@ _check_family() {
   if [[ -n "$f" ]]; then _check fail "default_scope" "$f: use a named scope where it applies (AGENTS.md)"
   else _check ok "default_scope" "none"; fi
   local db="$dir/test/dummy/config/database.yml"
-  [[ -f "$db" ]] || db="$dir/spec/dummy/config/database.yml"
   if [[ -s "$db" ]]; then
     if grep -qE '^[[:space:]]*adapter:' "$db" && ! grep -qE '^[[:space:]]*adapter:[[:space:]]*sqlite3' "$db"; then
       _check fail "SQLite" "the dummy's database.yml is not sqlite3 (activerecord-tenanted supports only SQLite)"
@@ -2039,11 +2028,17 @@ cmd_ci() {
   [[ $rc -eq 0 ]] || exit 1
 }
 
-# --- test, lint: a gem's specs and RuboCop, here, on the working tree ---------------------------
+# --- test, lint: a gem's tests and RuboCop, here, on the working tree ---------------------------
 
-# A Rails app of a repo of apps (the testbed's): a Gemfile, config/application.rb, specs or tests
+# A gem or app on RSpec: a .rspec, or a spec/**/*_spec.rb (a spec/ of logs or a database is not)
+_uses_rspec() {
+  [[ -f "$1/.rspec" ]] || [[ -n "$(find "$1/spec" -type f -name '*_spec.rb' -print -quit 2>/dev/null)" ]]
+}
+
+# A Rails app of a repo of apps (the testbed's): a Gemfile, config/application.rb, tests (or
+# RSpec's, so that cnfs test says it is not supported)
 _is_app_dir() {
-  [[ -f "$1/Gemfile" && -f "$1/config/application.rb" && ( -d "$1/spec" || -d "$1/test" ) ]]
+  [[ -f "$1/Gemfile" && -f "$1/config/application.rb" ]] && { [[ -d "$1/test" ]] || _uses_rspec "$1"; }
 }
 
 # The gem dir $PWD is in, under the repo root $1, else the repo's app (a dir of the root) it is
@@ -2156,16 +2151,6 @@ _in_bundle() {
   (cd "$dir" && env -u RUBYLIB ${under[@]+"${under[@]}"} "$@")
 }
 
-# rspec's summary line: "64 examples, 0 failures" (and pending), or what went wrong outside them
-_rspec_summary() {
-  local s e
-  s="$(grep -E '^[0-9]+ examples?, [0-9]+ failures?' "$1" | sed -n '$p' || true)"
-  e="$(grep -oE '[0-9]+ errors? occurred outside of examples' "$1" | sed -n '$p' || true)"
-  if [[ -n "$e" ]]; then echo "${e% occurred outside of examples} outside examples"
-  else echo "${s:-no summary (see the log)}"
-  fi
-}
-
 # Minitest's summary line: "12 runs, 30 assertions, 0 failures, 0 errors, 1 skips", or a note
 _minitest_summary() {
   local s
@@ -2202,16 +2187,9 @@ _test_gem() {
   t0="$(_now_us)"
   mkdir -p "$CNFS_STATE_HOME/test"
   if $specs; then
-    if [[ -d "$dir/spec" ]]; then
-      log="$CNFS_STATE_HOME/test/$gem.rspec.log"
-      rc=0
-      _in_bundle "$dir" bundle exec rspec > "$log" 2>&1 < /dev/null || rc=$?
-      s="$(_rspec_summary "$log")"
-      if [[ $rc -ne 0 ]]; then
-        st=failed
-        warn "$gem: rspec failed ($(anfs_display "$log"))"
-        grep -E '^rspec \./' "$log" | head -n 20 >&2 || true
-      fi
+    if _uses_rspec "$dir"; then
+      st=failed s="RSpec: not supported"
+      warn "$gem: RSpec is not supported (.rspec or spec/**/*_spec.rb); convert it to Minitest (partitia support D10)"
     elif [[ -d "$dir/test" ]]; then
       # Minitest: bin/rails test (an app's, or an engine's), else the Rakefile's test task
       log="$CNFS_STATE_HOME/test/$gem.test.log"
@@ -2226,7 +2204,7 @@ _test_gem() {
         grep -E '^(bin/)?rails test ' "$log" | head -n 20 >&2 || true
       fi
     else
-      s="no spec/ or test/"
+      s="no test/"
     fi
   fi
   if $lint; then
@@ -2269,11 +2247,10 @@ _test_totals() {
     gem="${f[0]}" st="${f[1]}" s="${f[2]:-}" l="${f[3]:-}"
     n=$((n + 1))
     [[ "$st" != failed ]] || failed=$((failed + 1))
-    # RSpec's examples and pending, Minitest's runs and skips; errors: RSpec's outside examples,
-    # Minitest's
-    ex=$((ex + $(_count_of "$s" examples?) + $(_count_of "$s" 'runs?,')))
+    # Minitest's runs, failures, skips and errors
+    ex=$((ex + $(_count_of "$s" 'runs?,')))
     fa=$((fa + $(_count_of "$s" failures?)))
-    pe=$((pe + $(_count_of "$s" pending) + $(_count_of "$s" skips?)))
+    pe=$((pe + $(_count_of "$s" skips?)))
     er=$((er + $(_count_of "$s" errors?)))
     of=$((of + $(_count_of "$l" offenses?)))
   done <<< "$rows"
@@ -2379,9 +2356,7 @@ _audit_gem() {
   if [[ -f "$dir/config/application.rb" ]]; then
     app="$dir"
   else
-    for d in test/dummy spec/dummy; do
-      [[ -f "$dir/$d/config/application.rb" ]] && { app="$dir/$d" engine=(--add-engines-path "$dir"); break; }
-    done
+    [[ ! -f "$dir/test/dummy/config/application.rb" ]] || { app="$dir/test/dummy" engine=(--add-engines-path "$dir"); }
   fi
   if [[ -n "$app" ]]; then
     # An absolute engine path: a relative one is taken from the dummy (.. is test/, not the engine)
@@ -3676,24 +3651,20 @@ cmd_path() {
   fi
 
   # In a dummy: its engine. Else in an engine: its dummy.
-  local dir="$PWD" dummy
+  local dir="$PWD"
   while :; do
-    for dummy in spec/dummy test/dummy; do
-      if [[ "$dir" == */$dummy && -f "$dir/config/application.rb" ]]; then
-        echo "${dir%/"$dummy"}"
-        return 0
-      fi
-    done
-    for dummy in spec/dummy test/dummy; do
-      if [[ -f "$dir/$dummy/config/application.rb" ]]; then
-        echo "$dir/$dummy"
-        return 0
-      fi
-    done
+    if [[ "$dir" == */test/dummy && -f "$dir/config/application.rb" ]]; then
+      echo "${dir%/test/dummy}"
+      return 0
+    fi
+    if [[ -f "$dir/test/dummy/config/application.rb" ]]; then
+      echo "$dir/test/dummy"
+      return 0
+    fi
     [[ "$dir" != / ]] || break
     dir="$(dirname "$dir")"
   done
-  die "not in an engine (no spec/dummy or test/dummy here or above)"
+  die "not in an engine (no test/dummy here or above)"
 }
 
 # What cli.sh asks for on a tab press (complete_<kind>): one candidate per line, quickly
