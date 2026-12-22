@@ -2398,7 +2398,7 @@ case "$1" in
   up) [[ -z "${PCM_UP_FAILS:-}" ]] || exit 1; touch "$HOME/.healthy" ;;
   down) rm -f "$HOME/.healthy" ;;
   ls) if [[ -f "$HOME/.healthy" ]]; then s=running; else s=inactive; fi
-      printf '[{"container":"stack/postgres","status":"running"},{"container":"cnfs/gemstash","status":"%s","version":"0.1.0"}]\n' "$s" ;;
+      printf '[{"container":"anfs/postgres","status":"running"},{"container":"cnfs/gemstash","status":"%s","version":"0.1.0"}]\n' "$s" ;;
   exec) echo "Your new key is: s3cr3tk3y0123456789" ;;
 esac
 EOF

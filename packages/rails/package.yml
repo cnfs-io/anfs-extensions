@@ -3,4 +3,4 @@ description: "cnfs: make, serve and check Rails apps and engines on Partitia"
 author: rjayroach
 categories: [pde]
 depends:
-  - ruby
+  - anfs/ruby
