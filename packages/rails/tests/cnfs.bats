@@ -10,7 +10,16 @@ unset ANFS_WORK ANFS_WORK_SAID  # a person's ANFS_WORK never reaches a test (lib
 setup() {
   CNFS="$BATS_TEST_DIRNAME/../home/.local/bin/cnfs"
   SH="$BATS_TEST_DIRNAME/../home/.config/sh/20-tools/cnfs.sh"
-  local lib="${ANFS_TEST_LIB:-$HOME/.local/lib/anfs}"
+  # anfs's libraries: ANFS_TEST_LIB's, else ANFS_LIB's, else beside the anfs on PATH (its links
+  # followed), else the old ~/.local/lib/anfs; linked into the temp HOME's old path
+  local lib="${ANFS_TEST_LIB:-${ANFS_LIB:-}}" a
+  if [[ -z "$lib" ]] && a=$(command -v anfs); then
+    while [[ ! -d "${a%/*/*}/lib/anfs" && -L "$a" ]]; do
+      local l; l=$(readlink "$a"); case $l in /*) a=$l ;; *) a=${a%/*}/$l ;; esac
+    done
+    lib=${a%/*/*}/lib/anfs
+  fi
+  [[ -f "${lib:-}/paths.sh" ]] || lib=$HOME/.local/lib/anfs
   [[ -f "$lib/bash.sh" && -f "$lib/table.sh" ]] || skip "anfs's libraries are not installed at $lib"
   mkdir -p "$BATS_TEST_TMPDIR/home/.local/lib" "$BATS_TEST_TMPDIR/bin"
   ln -s "$(cd "$lib" && pwd -P)" "$BATS_TEST_TMPDIR/home/.local/lib/anfs"
