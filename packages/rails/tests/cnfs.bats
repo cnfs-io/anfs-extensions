@@ -2058,6 +2058,19 @@ EOF2
   [ ! -s "$CALLS" ]
 }
 
+@test "--scratch refuses a multi-tenant app before anything runs in it" {
+  db_app
+  printf 'development:\n  global:\n    database: storage/development.sqlite3\n  tenant:\n    tenanted: true\n' > "$HOME/web/config/database.yml"
+  cd "$HOME/web"
+  for c in "db reset" "db migrate" seed console "up -d"; do
+    # shellcheck disable=SC2086
+    run --separate-stderr "$CNFS" $c --scratch
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"--scratch: web is multi-tenant"* ]]
+  done
+  [ ! -s "$CALLS" ]
+}
+
 @test "db --scratch works on tmp/cnfs/development.sqlite3, made by partitia:dev:scratch" {
   db_app
   cd "$HOME/web"

@@ -1450,6 +1450,10 @@ _db_need_dev() {
 _db_scratch() {
   local app="$1" out
   _db_need_dev "$app"
+  # DATABASE_URL replaces only a database named primary: the rest would be the real ones. Here
+  # as well as in partitia:dev:scratch, which refuses only after partitia-dev 0.2.0
+  ! grep -qE '^[[:space:]]+tenanted:[[:space:]]*true' "$app/config/database.yml" 2>/dev/null ||
+    die "--scratch: $(_app_name "$app") is multi-tenant, and a scratch copy would not cover its global and tenant databases"
   DB_SCRATCH="$app/tmp/cnfs/development.sqlite3"
   out="$(SCRATCH="$DB_SCRATCH" _db_rails "$app" partitia:dev:scratch 2>&1)" ||
     { echo "$out" | tail -n 15 >&2; die "partitia:dev:scratch failed in $(_app_name "$app")"; }
