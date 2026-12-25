@@ -225,7 +225,8 @@ cli_cmd seed "Load the app's seed set: its engines', its own, its people
 A seed set (partitia-support's Partitia::Support::Seeds) is a directory: seed.yml, people.yml
 and each engine's files as its seed schema says. It is seeds: from the app's cnfs/cnfs.yml
 (relative to that file), else cnfs/seeds, else partitia-support's own default,
-db/seeds/default (an engine's dummy). bin/rails partitia:seed in development: per tenant when seed.yml names
+db/seeds/default (an engine's dummy). With a Ruby file in cnfs/seeds instead of a set (a
+recipe's), it runs db:seed, which loads it. bin/rails partitia:seed in development: per tenant when seed.yml names
 tenants (provisioned when missing), re-runnable (records found by their natural keys). People
 who sign in (seed.yml's sign_in) get authentik users when pcm's authentik bind hook takes users;
 until it does they are listed, and skipped." \
@@ -1488,7 +1489,7 @@ cmd_db_reset() {
   app="$(_app_target "${1:-}")"
   _db_need_dev "$app"
   # Before anything is dropped
-  ! ${CLI_OPT[seed]:-false} || _seed_set "$app" >/dev/null
+  ! ${CLI_OPT[seed]:-false} || _seed_ruby "$app" || _seed_set "$app" >/dev/null
   if ${CLI_OPT[scratch]:-false}; then
     _db_scratch "$app"
     file="$DB_SCRATCH"
@@ -1527,6 +1528,17 @@ _seed_set() {
   (cd "$set" && pwd -P)
 }
 
+# Whether app $1's seeds are its recipe's Ruby file (cnfs/seeds/*.rb, loaded by db/seeds.rb) and
+# not a seed set
+_seed_ruby() {
+  local app="$1" yml f
+  yml="$(_app_yml "$app" || true)"
+  [[ -z "$yml" ]] || ! grep -qE '^seeds:' "$yml" || return 1
+  [[ ! -f "$app/cnfs/seeds/seed.yml" ]] || return 1
+  for f in "$app"/cnfs/seeds/*.rb; do [[ -f "$f" ]] && return 0; done
+  return 1
+}
+
 # Whether pcm's authentik bind hook takes users (user=, cnfs-kgf1)
 _seed_authentik_users() {
   local dir
@@ -1540,6 +1552,12 @@ _seed_authentik_users() {
 _seed() {
   local app="$1" set out line label email slug rc=0
   local -a people=()
+  if _seed_ruby "$app"; then
+    out="$(_db_rails "$app" db:prepare db:seed 2>&1)" ||
+      { echo "$out" | tail -n 15 >&2; die "db:seed failed in $(_app_name "$app")"; }
+    anfs_item "$(anfs_display "$app/cnfs/seeds")" seeded
+    return 0
+  fi
   _app_bundles "$app" partitia-support ||
     anfs_fail "$EX_UNAVAIL" "partitia-support is not in $(_app_name "$app")'s bundle (its partitia:seed loads the set)"
   set="$(_seed_set "$app")"

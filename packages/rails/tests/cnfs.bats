@@ -2131,6 +2131,20 @@ EOF2
   ! grep -q 'partitia:dev:reset' "$CALLS"
 }
 
+@test "seed runs db:seed for a recipe's Ruby seeds in cnfs/seeds; a seed set there wins" {
+  seed_app
+  cd "$HOME/web"
+  mkdir -p cnfs/seeds
+  touch cnfs/seeds/web-seeds.rb
+  run --separate-stderr "$CNFS" seed
+  [ "$status" -eq 0 ]
+  grep -qx "db:prepare db:seed RAILS_ENV=development DATABASE_URL=" "$CALLS"
+  ! grep -q 'partitia:seed' "$CALLS"
+  touch cnfs/seeds/seed.yml
+  run --separate-stderr "$CNFS" seed
+  grep -q "partitia:seed\[$HOME/web/cnfs/seeds\]" "$CALLS"
+}
+
 @test "seed: who signs in gets an authentik user when the bind hook takes users, else a note" {
   seed_app
   cd "$HOME/web"
