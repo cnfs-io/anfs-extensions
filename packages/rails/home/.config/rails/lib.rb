@@ -27,14 +27,12 @@ def config_values
   end.deep_symbolize_keys
 end
 
-# Answers, later ones winning: partitia.yml in each config path (an app's own records the recipe
-# it was made from), the recipe `cnfs new <recipe> <name>` names (CNFS_RECIPE), then <app>.yml
-# beside the app
+# Answers, later ones winning: partitia.yml in each config path, the app's own recipe
+# (cnfs/recipe.yml), then the recipe `cnfs new <recipe> <name>` names (CNFS_RECIPE)
 def template_config_files
   @config_files ||= (
     template_config_paths.map{ |path| path.join('partitia.yml') }.
-    append(recipe_file).compact.
-    append(init_path.join("#{app_name}.yml")).
+    append(project_path.join("cnfs/recipe.yml"), recipe_file).compact.
     select(&:exist?)
   )
 end
@@ -44,7 +42,7 @@ def recipe_file
 end
 
 def template_config_paths
-  @template_config_paths ||= [config_path, data_path, init_path, project_path]
+  @template_config_paths ||= [config_path, data_path, init_path]
 end
 
 # Use the name of the template file to determine the key and create a Template instance to hold values

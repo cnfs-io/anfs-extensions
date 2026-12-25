@@ -22,7 +22,7 @@
 # CNFS_GEM_SOURCE=local from gem-local's checkouts ($RUBY_LOCAL_GEMS_HOME, `gem-local list`),
 # then bundled; the installers run in that order,
 # then db:prepare, then (with tenanted) db:seed provisions the platform database and the demo
-# tenants. The app records its recipe in ./partitia.yml, so
+# tenants. The app keeps its recipe in cnfs/recipe.yml, so
 # `cnfs template apply partitia` in it does the same again; the installers are idempotent, so a
 # second run changes nothing. With iam and signin it adds /me, the page a sign-in is checked on
 # (D6), and ends with how the first sign-in goes (root's bootstrap link token). With ui (partitia-ui,
@@ -32,7 +32,7 @@
 # (with tenanted) opens the tenant console in development to this machine. With iam, the app's
 # ApplicationController resolves the signed-in principal on every request (the shell's user menu
 # and engines' screens read it); with appwork-chatter too, chatter's seams are wired to it. A
-# recipe's `seeds:` file is copied to db/seeds/ and loaded by db/seeds.rb, and db:seed runs.
+# recipe's `seeds:` file is copied to cnfs/seeds/ and loaded by db/seeds.rb, and db:seed runs.
 # The app is RuboCop clean as generated: RubyUI's vendored components are excluded in its
 # .rubocop.yml, and what the installers leave out of omakase's style is put right.
 
@@ -47,7 +47,7 @@ require Pathname.new(ENV.fetch("XDG_CONFIG_HOME", "#{Dir.home}/.config")).join("
 set_template(__FILE__, self)
 
 # telemetry (partitia-telemetry) is partitia-support's now (support D7): a recipe or an app's
-# partitia.yml that still names it asks for support, whose telemetry installer runs anyway
+# cnfs/recipe.yml that still names it asks for support, whose telemetry installer runs anyway
 RETIRED_ENGINES = %w[telemetry partitia-telemetry].freeze
 
 # The engines the recipe asks for, as it names them
@@ -149,26 +149,32 @@ def partitia_add_gems
   end
 end
 
-# Where the app was made from, so cnfs list shows it and a later apply reads the same engines
+# The app's own copy of its recipe, cnfs/recipe.yml (written once): what cnfs regen and a later
+# apply read
 def partitia_record_recipe
-  path = File.join(destination_root, "partitia.yml")
-  return if File.exist?(path)
+  return if File.exist?(File.join(destination_root, "cnfs/recipe.yml"))
 
-  recipe = if (file = recipe_file) then file.basename(".yml").to_s
-           elsif init_path.join("#{app_name}.yml").exist? then app_name
-           end
+  create_file "cnfs/recipe.yml", recipe_file ? partitia_recipe_text(recipe_file) : partitia_recipe_dump
+end
+
+# The recipe as written, but for what is the app's: recipe: (where it came from), its seeds file's
+# place, and services:, which cnfs new puts in cnfs/cnfs.yml
+def partitia_recipe_text(file)
+  text = file.read.delete_prefix("---\n")
+  text = "#{text.chomp}\n".gsub(/(?:^#.*\n)*^services:.*\n(?:^[ \t]*-.*\n)*/, "")
+  text = text.sub(/\A((?:#.*\n|\s*\n)*)/) { "#{$1}recipe: #{file.basename('.yml')}\n" } unless text.match?(/^recipe:/)
+  text = text.sub(/^(\s+seeds:)[^#\n]*/) { "#{$1} seeds/#{File.basename(partitia_seeds)}" } if partitia_seeds
+  "---\n#{text}"
+end
+
+# No recipe file: the answers the engines were chosen by
+def partitia_recipe_dump
   section = { "engines" => partitia_engines }
   section["tenancy"] = partitia_tenancy if partitia_tenancy
   section["tenants"] = partitia_tenants unless partitia_tenants.empty?
   section["layout"] = partitia_layout_kind if tpl.config[:layout]
-  section["seeds"] = partitia_seeds if partitia_seeds
   section["telemetry"] = false if tpl.config[:telemetry] == false
-  doc = { "recipe" => recipe, "templates" => { "partitia" => section } }.compact
-  create_file "partitia.yml", <<~YAML
-    # The recipe this app was made from (cnfs new). The Rails templates in ~/.config/rails read
-    # it again when one is applied here: cnfs template apply partitia
-    #{YAML.dump(doc).delete_prefix("---\n").chomp}
-  YAML
+  YAML.dump("templates" => { "partitia" => section })
 end
 
 # Secrets that must never be committed, ignored from the start so the app stays clean:
@@ -236,7 +242,7 @@ def partitia_rubocop
 end
 
 # The recipe's demo data (templates.partitia.seeds: a Ruby file beside the recipe), as the app's
-# db/seeds/<file>, loaded by db/seeds.rb. Written once (the app's afterwards: a later apply keeps
+# cnfs/seeds/<file>, loaded by db/seeds.rb. Written once (the app's afterwards: a later apply keeps
 # it); it must be idempotent, since db:seed runs on every apply.
 def partitia_seeds
   return @partitia_seeds if defined?(@partitia_seeds)
@@ -250,7 +256,7 @@ def partitia_seed_recipe
   return unless partitia_seeds
 
   name = File.basename(partitia_seeds)
-  rel = "db/seeds/#{name}"
+  rel = "cnfs/seeds/#{name}"
   if File.exist?(File.join(destination_root, rel))
     say_status :identical, "#{rel} (kept: the app's)", :blue
   else
@@ -766,7 +772,7 @@ def partitia_first_sign_in_note
   host = partitia_has?("tenanted") ? "#{partitia_tenants.first || '<subdomain>'}.localhost" : "localhost"
   say ""
   say "First sign-in (root claims itself; signin's policy is invite-only):", :green
-  say "  cnfs up   # brings up and binds its pcm services (its <name>.yml's services:), then serves it"
+  say "  cnfs up   # brings up and binds its pcm services (its cnfs/cnfs.yml's services:), then serves it"
   say "  cnfs bootstrap#{tenant.empty? ? '' : " --tenant #{partitia_tenants.first || '<subdomain>'}"}   # prints LOGIN_URL=<url with a link token>, single use"
   say "  open LOGIN_URL (http://#{host}:3000/auth/login?link_token=<token>), sign in to Authentik; you land on /me"
   say "  cnfs smoke --login#{tenant.empty? ? '' : " --host #{host}"} does the same headless, as Authentik's akadmin"

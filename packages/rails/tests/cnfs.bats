@@ -27,7 +27,7 @@ setup() {
   HOME=$(cd "$BATS_TEST_TMPDIR/home" && pwd -P)
   XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
   XDG_STATE_HOME="$HOME/.local/state" XDG_CACHE_HOME="$HOME/.cache"
-  unset CNFS_APPS_HOME CNFS_BIND CNFS_HOST CNFS_IP_DNS CNFS_PORT CNFS_CD_FILE ANFS_DEBUG ANFS_JSON
+  unset CNFS_APPS_HOME CNFS_RECIPES_PATH CNFS_BIND CNFS_HOST CNFS_IP_DNS CNFS_PORT CNFS_CD_FILE ANFS_DEBUG ANFS_JSON
   unset CNFS_GEMS_URL CNFS_GEMS_TIMEOUT CNFS_RELEASE_AUDIT RUBY_LOCAL_GEMS_HOME CNFS_SHOWCASE CNFS_RUBY CNFS_UP_TIMEOUT CNFS_SECRETS_STORE CNFS_FNOX_PROVIDER CNFS_SMOKE_TIMEOUT CNFS_LOGIN_USER CNFS_LOGIN_PASSWORD PCM_CONFIG_HOME PCM_CONTAINERS_HOME
   unset CNFS_CONFIG_HOME CNFS_DATA_HOME CNFS_STATE_HOME CNFS_CACHE_HOME
   export HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
@@ -112,7 +112,7 @@ engine() {
 @test "a command's --help shows its full description and examples; -h its summary" {
   run "$CNFS" services --help
   [ "$status" -eq 0 ]
-  [ "${lines[0]}" = "Bind the services in the app's <name>.yml, without serving" ]
+  [ "${lines[0]}" = "Bind the services in the app's cnfs/cnfs.yml, without serving" ]
   [[ "${output//$'\n'/ }" == *"Secrets go to CNFS_SECRETS_STORE"* ]]
   [[ "$output" == *"\$ cnfs services shop"* ]]
   run "$CNFS" new --help
@@ -207,7 +207,7 @@ EOF
   [ "$(cat "$CALLS")" = "script dust $TEMPLATES/recipes/multi.yml" ]
 }
 
-@test "new writes the app's <name>.yml services: from its Gemfile's engines, else the recipe's; one there stays" {
+@test "new writes the app's cnfs/cnfs.yml services: from its Gemfile's engines, else the recipe's; one there stays" {
   export CNFS_APPS_HOME="$HOME/apps"
   stub rails <<'EOF'
 mkdir -p "$2/config" && touch "$2/config/application.rb"
@@ -215,25 +215,40 @@ mkdir -p "$2/config" && touch "$2/config/application.rb"
 EOF
   run --separate-stderr "$CNFS" new demo
   [ "$status" -eq 0 ]
-  [ "$(head -n 1 "$HOME/apps/demo.yml")" = "---" ]
-  [ "$(sed -n '$p' "$HOME/apps/demo.yml")" = "services: [authentik, telemetry, glitchtip]" ]
-  [[ "$stderr" == *"Services: authentik, telemetry, glitchtip (~/apps/demo.yml)"* ]]
-  # Made again: the person's list stays
-  printf 'services: [authentik]\n' > "$HOME/apps/demo.yml"
+  [ "$(head -n 1 "$HOME/apps/demo/cnfs/cnfs.yml")" = "---" ]
+  [ "$(sed -n '$p' "$HOME/apps/demo/cnfs/cnfs.yml")" = "services: [authentik, telemetry, glitchtip]" ]
+  [[ "$stderr" == *"Services: authentik, telemetry, glitchtip (~/apps/demo/cnfs/cnfs.yml)"* ]]
+  [ ! -e "$HOME/apps/demo.yml" ]
+  # Made again: the person's list stays, also when rails new fails
+  printf 'services: [authentik]\n' > "$HOME/apps/demo/cnfs/cnfs.yml"
   run "$CNFS" new -f demo
   [ "$status" -eq 0 ]
-  [ "$(cat "$HOME/apps/demo.yml")" = "services: [authentik]" ]
-  # The recipe's services: win; a yml beside the app without them gets them added
+  [ "$(cat "$HOME/apps/demo/cnfs/cnfs.yml")" = "services: [authentik]" ]
+  # The recipe's services: win
   printf 'templates: {}\nservices: [glitchtip]\n' > "$HOME/apps/r.yml"
-  printf 'templates: {}' > "$HOME/apps/two.yml"
   run "$CNFS" new r two
   [ "$status" -eq 0 ]
-  [ "$(head -n 1 "$HOME/apps/two.yml")" = "templates: {}" ]
-  [ "$(sed -n '$p' "$HOME/apps/two.yml")" = "services: [glitchtip]" ]
+  [ "$(sed -n '$p' "$HOME/apps/two/cnfs/cnfs.yml")" = "services: [glitchtip]" ]
   # No engine that uses one: no yml
   NO_GEMS=1 run "$CNFS" new three
   [ "$status" -eq 0 ]
-  [ ! -e "$HOME/apps/three.yml" ]
+  [ ! -e "$HOME/apps/three/cnfs/cnfs.yml" ]
+  stub rails <<'EOF'
+exit 3
+EOF
+  run "$CNFS" new -f demo
+  [ "$status" -eq 3 ]
+  [ "$(cat "$HOME/apps/demo/cnfs/cnfs.yml")" = "services: [authentik]" ]
+}
+
+@test "new -f refuses a recipe inside the app it would remove" {
+  export CNFS_APPS_HOME="$HOME/apps"
+  mkdir -p "$HOME/apps/demo/cnfs"
+  echo "templates: {}" > "$HOME/apps/demo/cnfs/demo.yml"
+  CNFS_RECIPES_PATH="$HOME/apps/demo/cnfs" run "$CNFS" new -f demo demo
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"is inside ~/apps/demo, which -f removes"* ]]
+  [ -f "$HOME/apps/demo/cnfs/demo.yml" ]
 }
 
 @test "new: CNFS_GEM_SOURCE gemstash (the default) starts the gem server for a recipe and tells the templates" {
@@ -459,18 +474,14 @@ EOF2
   [[ "$output" =~ [0-9]+\.[0-9]+\.[0-9]+ ]]
 }
 
-@test "list shows the recipe an app recorded in its partitia.yml" {
-  mkdir -p "$TEMPLATES/recipes" "$HOME/apps/one/config" "$HOME/apps/two/config" "$HOME/apps/three/config"
-  echo "templates: {}" > "$TEMPLATES/recipes/multi.yml"
-  touch "$HOME/apps/one/config/application.rb" "$HOME/apps/two/config/application.rb" "$HOME/apps/three/config/application.rb"
-  printf '# made by cnfs new\nrecipe: multi\ntemplates: {}\n' > "$HOME/apps/one/partitia.yml"
-  printf 'recipe: gone\n' > "$HOME/apps/two/partitia.yml"
-  echo "config: {}" > "$HOME/apps/three.yml"
+@test "list shows an app's own recipe, its cnfs/recipe.yml" {
+  mkdir -p "$HOME/apps/one/config" "$HOME/apps/one/cnfs" "$HOME/apps/two/config"
+  touch "$HOME/apps/one/config/application.rb" "$HOME/apps/two/config/application.rb"
+  printf 'recipe: multi\ntemplates: {}\n' > "$HOME/apps/one/cnfs/recipe.yml"
   CNFS_APPS_HOME="$HOME/apps" run "$CNFS" ls
   [ "$status" -eq 0 ]
-  [ "${lines[0]}" = "one"$'\t'"created"$'\t'"apps"$'\t'"~/.config/rails/recipes/multi.yml"$'\t'"~/apps/one" ]
-  [ "${lines[1]}" = "three"$'\t'"created"$'\t'"apps"$'\t'"~/apps/three.yml"$'\t'"~/apps/three" ]
-  [ "${lines[2]}" = "two"$'\t'"created"$'\t'"apps"$'\t'"gone"$'\t'"~/apps/two" ]
+  [ "${lines[0]}" = "one"$'\t'"created"$'\t'"apps"$'\t'"~/apps/one/cnfs/recipe.yml"$'\t'"~/apps/one" ]
+  [ "${lines[1]}" = "two"$'\t'"created"$'\t'"apps"$'\t'"-"$'\t'"~/apps/two" ]
 }
 
 # The shipped recipes over partitia.yml, merged as the templates merge them (lib.rb's config_x),
@@ -491,7 +502,7 @@ recipe_config() {
 @test "the single and multi recipes select the engines in D3's order with ui (D9), and answer every question" {
   RAILS_SRC="$BATS_TEST_DIRNAME/../home/.config/rails"
   ruby -e 'require "active_support"' 2>/dev/null || skip "no ruby with activesupport"
-  mkdir -p "$HOME/apps/app"
+  mkdir -p "$HOME/apps/app/cnfs"
   cp "$RAILS_SRC/partitia.yml" "$TEMPLATES/partitia.yml"
   CNFS_RECIPE="$RAILS_SRC/recipes/single.yml" run recipe_config
   [ "$status" -eq 0 ]
@@ -504,18 +515,18 @@ recipe_config() {
   [ "${lines[1]}" = "engines=tenanted,support,dev,iam,signin,ui" ]
   [ "${lines[2]}" = "tenants=acme" ]
   [ "${lines[3]}" = "dev asks=" ]
-  # The recipe wins over the app's recorded partitia.yml; <name>.yml beside the app over both
-  printf 'recipe: x\ntemplates:\n  partitia:\n    engines: [support]\n' > "$HOME/apps/app/partitia.yml"
+  # The recipe named wins over the app's own (cnfs/recipe.yml); a <name>.yml beside the app is not read
+  printf 'recipe: x\ntemplates:\n  partitia:\n    engines: [support]\n' > "$HOME/apps/app/cnfs/recipe.yml"
   CNFS_RECIPE="$RAILS_SRC/recipes/multi.yml" run recipe_config
   [ "$status" -eq 0 ]
   [ "${lines[1]}" = "engines=tenanted,support,dev,iam,signin,ui" ]
   CNFS_RECIPE="" run recipe_config
   [ "${lines[1]}" = "engines=support" ]
   printf 'templates:\n  partitia:\n    engines: [iam]\n' > "$HOME/apps/app.yml"
-  CNFS_RECIPE="$RAILS_SRC/recipes/multi.yml" run recipe_config
-  [ "${lines[1]}" = "engines=iam" ]
+  CNFS_RECIPE="" run recipe_config
+  [ "${lines[1]}" = "engines=support" ]
   # No recipe at all: no partitia template; the old ui template is gone (partitia-ui is an engine)
-  rm "$HOME/apps/app.yml" "$HOME/apps/app/partitia.yml"
+  rm "$HOME/apps/app.yml" "$HOME/apps/app/cnfs/recipe.yml"
   CNFS_RECIPE="" run recipe_config
   [ "${lines[0]}" = "strict=true templates=dev" ]
 }
@@ -901,14 +912,14 @@ catalog_home() {
 }
 
 # An app at $HOME/shop as cnfs services reads it, never booting it (bin/rails records a boot):
-# $HOME/shop.yml lists $SERVICES (default authentik, telemetry, glitchtip), signin's
+# $HOME/shop/cnfs/cnfs.yml lists $SERVICES (default authentik, telemetry, glitchtip), signin's
 # development config says $ISSUER (default agreeing with pcm), the Gemfile has
 # partitia-tenanted when $TENANTED is set, and partitia-support is a checkout ($HOME/gems/support,
 # its dashboards'). A pcm that records how it was run and prints what the hooks print. The DSN's
 # key is "sekrit": it must never be shown.
 services_app() {
   local tgem="$HOME/gems/support"
-  mkdir -p "$HOME/shop/config" "$HOME/shop/bin" "$tgem"
+  mkdir -p "$HOME/shop/config" "$HOME/shop/bin" "$HOME/shop/cnfs" "$tgem"
   printf 'module Shop\n  class Application < Rails::Application\n  end\nend\n' > "$HOME/shop/config/application.rb"
   printf 'Rails.application.routes.draw do\n  mount Partitia::Signin::Engine => "/login-here"\nend\n' > "$HOME/shop/config/routes.rb"
   printf 'development:\n  issuer: %s\n  client_id: shop\ntest:\n  issuer: http://authentik.test/\n' \
@@ -918,7 +929,7 @@ services_app() {
   printf 'PATH\n  remote: %s\n  specs:\n    partitia-support (0.1.0)\n\nGEM\n' "$tgem" > "$HOME/shop/Gemfile.lock"
   # A recipe's answers have symbols (install: :required)
   printf -- '---\ntemplates:\n  dev:\n    gems:\n      x:\n        install: :required\nservices: [%s]\n' \
-    "${SERVICES-authentik, telemetry, glitchtip}" > "$HOME/shop.yml"
+    "${SERVICES-authentik, telemetry, glitchtip}" > "$HOME/shop/cnfs/cnfs.yml"
   printf '/log/*' > "$HOME/shop/.gitignore"
   cat > "$HOME/shop/bin/rails" <<'EOF'
 #!/usr/bin/env bash
@@ -1052,20 +1063,20 @@ EOF
   SERVICES=mailpit services_app
   run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
-  [ "$output" = "mailpit"$'\t'"unsupported"$'\t'"~/shop.yml names it; cnfs services does not know it" ]
+  [ "$output" = "mailpit"$'\t'"unsupported"$'\t'"~/shop/cnfs/cnfs.yml names it; cnfs services does not know it" ]
   ! grep -q '^pcm bind' "$CALLS"
-  printf -- '---\nservices: []\n' > "$HOME/shop.yml"
+  printf -- '---\nservices: []\n' > "$HOME/shop/cnfs/cnfs.yml"
   run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
   [ -z "$output" ]
-  [[ "$stderr" == *"No services: in ~/shop.yml"* ]]
-  rm "$HOME/shop.yml"
+  [[ "$stderr" == *"No services: in ~/shop/cnfs/cnfs.yml"* ]]
+  rm "$HOME/shop/cnfs/cnfs.yml"
   run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
-  [[ "$stderr" == *"shop has no <name>.yml beside it"* ]]
-  # A testbed's: recipes/<name>.yml
-  mkdir -p "$HOME/recipes"
-  printf -- '---\nservices: authentik\n' > "$HOME/recipes/shop.yml"
+  [[ "$stderr" == *"shop has no cnfs/cnfs.yml"* ]]
+  # A string will do; a yml beside the app is not read
+  printf -- '---\nservices: mailpit\n' > "$HOME/shop.yml"
+  printf -- '---\nservices: authentik\n' > "$HOME/shop/cnfs/cnfs.yml"
   run --separate-stderr "$CNFS" services
   [ "$status" -eq 0 ]
   [[ "$output" == "authentik"$'\t'"provisioned"* ]]
@@ -1122,7 +1133,6 @@ EOF
   services_app
   mkdir -p "$HOME/apps"
   mv "$HOME/shop" "$HOME/apps/shop"
-  mv "$HOME/shop.yml" "$HOME/apps/shop.yml"
   cd "$HOME"
   CNFS_APPS_HOME="$HOME/apps" run --separate-stderr "$CNFS" services shop
   [ "$status" -eq 0 ]
@@ -1899,7 +1909,8 @@ EOF2
 @test "up brings the app's services up and binds them for its port first; down leaves them, --services stops them" {
   web_app
   printf 'module Web\nend\n' > "$HOME/web/config/application.rb"
-  printf -- '---\nservices: [authentik, glitchtip]\n' > "$HOME/web.yml"
+  mkdir -p "$HOME/web/cnfs"
+  printf -- '---\nservices: [authentik, glitchtip]\n' > "$HOME/web/cnfs/cnfs.yml"
   stub pcm <<'EOF2'
 echo "pcm $*" >> "$CALLS.pcm"
 [[ " $* " == *" ${PCM_FAIL:-none} "* ]] && exit 1
@@ -2080,7 +2091,7 @@ seed_app() {
   cat > "$HOME/web/bin/rails" <<'EOF2'
 #!/usr/bin/env bash
 echo "$* RAILS_ENV=$RAILS_ENV DATABASE_URL=${DATABASE_URL:-}" >> "$CALLS"
-if [[ "$1" == partitia:seed* ]]; then
+if [[ " $* " == *" partitia:seed["* ]]; then
   echo "booting noise"
   echo "people: 2 created, 0 updated, 0 unchanged"
   for p in ${SIGN_IN:-}; do printf 'partitia:seed:sign_in\t%s\t%s@example.com\n' "$p" "$p"; done
@@ -2091,23 +2102,33 @@ EOF2
   touch "$HOME/web/db/seeds/default/seed.yml" "$HOME/sets/lgat/seed.yml"
 }
 
-@test "seed loads the app's seed set: <name>.yml's seeds:, else db/seeds/default" {
+@test "seed loads the app's seed set: cnfs.yml's seeds:, else cnfs/seeds, else db/seeds/default" {
   seed_app
   cd "$HOME/web"
   run --separate-stderr "$CNFS" seed
   [ "$status" -eq 0 ]
-  grep -qx "partitia:seed\[$HOME/web/db/seeds/default\] RAILS_ENV=development DATABASE_URL=" "$CALLS"
+  grep -qx "db:prepare partitia:seed\[$HOME/web/db/seeds/default\] RAILS_ENV=development DATABASE_URL=" "$CALLS"
   [[ "$stderr" == *"people: 2 created, 0 updated, 0 unchanged"* ]]
   [[ "$stderr" != *"booting noise"* ]]
   : > "$CALLS"
-  printf 'recipe: multi\nseeds: sets/lgat  # LGAT'"'"'s\n' > "$HOME/web.yml"
+  mkdir -p "$HOME/web/cnfs/seeds"
+  touch "$HOME/web/cnfs/seeds/seed.yml"
+  run --separate-stderr "$CNFS" seed
+  grep -qx "db:prepare partitia:seed\[$HOME/web/cnfs/seeds\] RAILS_ENV=development DATABASE_URL=" "$CALLS"
+  : > "$CALLS"
+  printf 'services: []\nseeds: ../../sets/lgat  # LGAT'"'"'s\n' > "$HOME/web/cnfs/cnfs.yml"
   run --separate-stderr "$CNFS" seed
   [ "$status" -eq 0 ]
-  grep -qx "partitia:seed\[$HOME/sets/lgat\] RAILS_ENV=development DATABASE_URL=" "$CALLS"
-  printf 'seeds: nowhere\n' > "$HOME/web.yml"
+  grep -qx "db:prepare partitia:seed\[$HOME/sets/lgat\] RAILS_ENV=development DATABASE_URL=" "$CALLS"
+  printf 'seeds: nowhere\n' > "$HOME/web/cnfs/cnfs.yml"
   run --separate-stderr "$CNFS" seed
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"no seed set at ~/nowhere"* ]]
+  [[ "$stderr" == *"no seed set at ~/web/cnfs/nowhere"* ]]
+  # Nothing is dropped for a set that is not there
+  : > "$CALLS"
+  run --separate-stderr "$CNFS" db reset --seed
+  [ "$status" -eq 1 ]
+  ! grep -q 'partitia:dev:reset' "$CALLS"
 }
 
 @test "seed: who signs in gets an authentik user when the bind hook takes users, else a note" {
@@ -2138,7 +2159,7 @@ EOF2
   run --separate-stderr "$CNFS" db reset --seed
   [ "$status" -eq 0 ]
   [ "$(sed -n 1p "$CALLS")" = "partitia:dev:reset RAILS_ENV=development DATABASE_URL=" ]
-  [ "$(sed -n 2p "$CALLS")" = "partitia:seed[$HOME/web/db/seeds/default] RAILS_ENV=development DATABASE_URL=" ]
+  [ "$(sed -n 2p "$CALLS")" = "db:prepare partitia:seed[$HOME/web/db/seeds/default] RAILS_ENV=development DATABASE_URL=" ]
   printf '    partitia-dev (0.1.0)\n' > "$HOME/web/Gemfile.lock"
   run "$CNFS" seed
   [ "$status" -eq 69 ]
@@ -2304,7 +2325,8 @@ EOF2
   mkdir -p "$HOME/apps/shop/config" "$HOME/apps/shop/.git"
   touch "$HOME/apps/shop/config/application.rb"
   printf 'development:\n  adapter: sqlite3\n' > "$HOME/apps/shop/config/database.yml"
-  printf 'recipe: multi\n' > "$HOME/apps/shop/partitia.yml"
+  mkdir -p "$HOME/apps/shop/cnfs"
+  printf 'recipe: multi\n' > "$HOME/apps/shop/cnfs/recipe.yml"
   git -C "$HOME/apps" init -q
   CNFS_APPS_HOME="$HOME/apps" run "$CNFS" check shop --all
   [ "$status" -eq 1 ]
@@ -2316,10 +2338,11 @@ EOF2
 # A recipes repo at $HOME/tb (recipes/single.yml, its app committed, its own code listed in
 # single.keep), and a showcase beside it; rails new makes the app again, recording its options
 recipes_repo() {
-  mkdir -p "$HOME/tb/recipes" "$HOME/tb/single/config" "$HOME/tb/single/lib/own" "$HOME/showcase"
-  echo "templates: {}" > "$HOME/tb/recipes/single.yml"
-  echo "puts :seed" > "$HOME/tb/recipes/single-seeds.rb"
-  printf 'lib/own  # the app'"'"'s own code\n' > "$HOME/tb/recipes/single.keep"
+  mkdir -p "$HOME/tb/single/cnfs/seeds" "$HOME/tb/single/config" "$HOME/tb/single/lib/own" "$HOME/showcase"
+  echo "templates: {}" > "$HOME/tb/single/cnfs/recipe.yml"
+  echo "puts :seed" > "$HOME/tb/single/cnfs/seeds/single-seeds.rb"
+  echo "services: [glitchtip]" > "$HOME/tb/single/cnfs/cnfs.yml"
+  printf 'lib/own  # the app'"'"'s own code\n' > "$HOME/tb/single/cnfs/keep"
   touch "$HOME/tb/single/config/application.rb"
   echo old > "$HOME/tb/single/config/routes.rb"
   echo mine > "$HOME/tb/single/lib/own/thing.rb"
@@ -2330,12 +2353,15 @@ recipes_repo() {
 echo "rails $*${CNFS_RECIPE:+ (recipe ${CNFS_RECIPE##*/})}" >> "$CALLS"
 if [[ "$1" == new ]]; then
   mkdir -p "$2/config" && touch "$2/config/application.rb" && echo new > "$2/config/routes.rb"
+  # The recipe's seeds are beside it, and the template writes a cnfs/ of its own
+  [[ -f "${CNFS_RECIPE%/*}/seeds/single-seeds.rb" ]] || exit 9
+  mkdir -p "$2/cnfs" && echo generated > "$2/cnfs/recipe.yml" && touch "$2/cnfs/stray"
   [[ " $* " == *" --skip-git "* ]] || mkdir -p "$2/.git"
 fi
 EOF2
 }
 
-@test "regen makes an app again from its recipe, keeps what .keep lists, no nested git, shows the diff" {
+@test "regen makes an app again from its recipe, keeps its cnfs/ and what cnfs/keep lists, no nested git, shows the diff" {
   recipes_repo
   cd "$HOME/tb"
   run --separate-stderr "$CNFS" regen single
@@ -2344,6 +2370,9 @@ EOF2
   [ "$output" = "single"$'\t'"regenerated"$'\t'"1 file changed, 1 insertion(+), 1 deletion(-)"$'\t'"git diff -- single" ]
   [ "$(cat single/lib/own/thing.rb)" = mine ]
   [ "$(cat single/config/routes.rb)" = new ]
+  [ "$(cat single/cnfs/recipe.yml)" = "templates: {}" ]
+  [ "$(cat single/cnfs/cnfs.yml)" = "services: [glitchtip]" ]
+  [ ! -e single/cnfs/stray ]
   [ ! -e single/.git ]
   # Again: nothing changed since
   git -c user.email=t@t -c user.name=t commit -qam regen
@@ -2365,7 +2394,7 @@ EOF2
   [[ "$stderr" == *"single has uncommitted changes"* ]]
   [ "$(cat "$HOME/showcase/single/config/routes.rb")" = old ]
   [ -f "$HOME/showcase/single/lib/own/thing.rb" ]
-  [ -f "$HOME/showcase/recipes/single.yml" ] && [ -f "$HOME/showcase/recipes/single-seeds.rb" ]
+  [ -f "$HOME/showcase/single/cnfs/recipe.yml" ] && [ -f "$HOME/showcase/single/cnfs/seeds/single-seeds.rb" ]
   grep -qx "commit: $(git rev-parse --short HEAD)" "$HOME/showcase/single/.promoted"
   run "$CNFS" promote single
   [ "$status" -eq 1 ]

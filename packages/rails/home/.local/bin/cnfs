@@ -5,7 +5,7 @@
 # Apps are made by `rails new` with the templates in ~/.config/rails (railsrc applies them). A
 # recipe is the templates' answers: `new <recipe> <name>` takes <recipe>.yml from the first of
 # CNFS_RECIPES_PATH's dirs, CNFS_APPS_HOME and ~/.config/rails/recipes (single, multi) that has it,
-# and <name>.yml beside the app is read too. The recipe names engines; the engine catalog
+# and writes the app's own copy to its cnfs/ (cnfs/recipe.yml). The recipe names engines; the engine catalog
 # (~/.config/rails/catalog.rb, over the engines' gemspec metadata) resolves the rest. Engines are
 # `rails plugin new` with the same templates.
 set -euo pipefail
@@ -90,9 +90,10 @@ cli_cmd new "Create a Rails app from a recipe, in CNFS_APPS_HOME
 
 rails new with the templates in ~/.config/rails, answered by the recipe: <recipe>.yml from the
 first of CNFS_RECIPES_PATH's dirs, CNFS_APPS_HOME and ~/.config/rails/recipes (the shipped
-single and multi: the partitia engines, wired) that has it. <name>.yml beside the app is read
-too, and a <name>.sh there runs instead of rails new. With one word, it is the app's name and
-there is no recipe. new engine <name> makes an engine of the family instead (cnfs engine new). Options cnfs does not know go on to rails new. Through the shell function
+single and multi: the partitia engines, wired) that has it. What cnfs reads of the app
+afterwards is in the app's cnfs/: recipe.yml (its own copy), cnfs.yml (services:, seeds:) and
+seeds/. In CNFS_APPS_HOME, a <name>.sh there runs instead of rails new. With one word, it is
+the app's name, and its recipe the <name>.yml there, if any. -f keeps the app's cnfs.yml. new engine <name> makes an engine of the family instead (cnfs engine new). Options cnfs does not know go on to rails new. Through the shell function
 you are left in the new app. Recipes: cnfs help recipes." \
   --opt "-f --force: Replace an app that is already there" \
   --opt "--layer LAYER: new engine: partitia or appwork (default: the repo's gems' prefix)" \
@@ -113,7 +114,7 @@ server (after tailwindcss:build when the app bundles tailwindcss-rails). Its pid
 never tmp/pids/server.pid. -d runs it in the background, in its own process group, and waits
 until it answers HTTP (CNFS_UP_TIMEOUT). cnfs ps lists it, cnfs logs shows its output, cnfs
 down stops it; bootstrap and smoke use the port it took. It prints the address the browser
-uses, http://CNFS_HOST:<port>. First, the services its <name>.yml lists (services:, which cnfs
+uses, http://CNFS_HOST:<port>. First, the services its cnfs/cnfs.yml lists (services:, which cnfs
 new writes): pcm up each, then bound for the app on that port as cnfs services does (a line
 each, on stderr); one that fails stops up. --no-services skips them." \
   --alias server --alias s \
@@ -156,9 +157,9 @@ any fail." \
   --example "cnfs smoke --login --host acme.localhost  # a tenant of a multi-tenant app" \
 
 cli_section "Apps, engines, CI, releases, the gem server, settings"
-cli_cmd services "Bind the services in the app's <name>.yml, without serving
+cli_cmd services "Bind the services in the app's cnfs/cnfs.yml, without serving
 
-The services: of the app's <name>.yml (beside it, or in the recipes dir beside it; cnfs new
+The services: of the app's cnfs/cnfs.yml (cnfs new
 writes it), each bound to the app through pcm bind, as cnfs up does before it serves:
 authentik (an OIDC client, its callback on CNFS_HOST), glitchtip (a project and its DSN),
 telemetry (Grafana's dashboards dir). The app is read, not booted. One row each: SERVICE
@@ -173,7 +174,7 @@ cli_cmd down "Stop what cnfs up started: its whole process group
 
 By the pid cnfs up recorded: TERM to its process group (rails server, or bin/dev's foreman
 and its watchers), KILL after 10 s. Its pcm services are shared and stay up; --services stops
-them too (pcm down each service its <name>.yml lists; their bindings are kept). Not up is not
+them too (pcm down each service its cnfs/cnfs.yml lists; their bindings are kept). Not up is not
 an error." \
   --alias stop \
   --opt "-a --all: Every server cnfs up started" \
@@ -222,9 +223,9 @@ app's seed set, as cnfs seed does." \
 cli_cmd seed "Load the app's seed set: its engines', its own, its people
 
 A seed set (partitia-support's Partitia::Support::Seeds) is a directory: seed.yml, people.yml
-and each engine's files as its seed schema says. It is seeds: from the app's <name>.yml (beside
-the app, or in the recipes dir beside it; relative to that file), else the app's
-db/seeds/default. bin/rails partitia:seed in development: per tenant when seed.yml names
+and each engine's files as its seed schema says. It is seeds: from the app's cnfs/cnfs.yml
+(relative to that file), else cnfs/seeds, else partitia-support's own default,
+db/seeds/default (an engine's dummy). bin/rails partitia:seed in development: per tenant when seed.yml names
 tenants (provisioned when missing), re-runnable (records found by their natural keys). People
 who sign in (seed.yml's sign_in) get authentik users when pcm's authentik bind hook takes users;
 until it does they are listed, and skipped." \
@@ -241,26 +242,25 @@ registry) run on an empty SQLite file, then dumped. No database of yours is open
   "${_target[@]}" \
   --example "cnfs db schema crm"
 
-cli_cmd regen "Regenerate a recipes repo's apps, and show what changed
+cli_cmd regen "Regenerate a repo's apps from their recipes, and show what changed
 
-In a repo with recipes/ (the testbed): cnfs new -f <recipe> <recipe> for each recipe named
-(--all: every recipe/<name>.yml with an app of its name), with the repo's recipes first, the
-app a plain dir of the repo (no .git of its own). What recipes/<name>.keep lists (paths in the
-app, one a line: its own code, which no template makes) is put back afterwards. APP STATUS
+In a repo of apps (the testbed): cnfs new -f for each app named (--all: every one with a
+cnfs/recipe.yml), from the recipe in its own cnfs/, the app a plain dir of the repo (no .git of
+its own). Its cnfs/ is put back as it was, and so is what cnfs/keep lists (paths in the app, one
+a line: its own code, which no template makes). APP STATUS
 FILES DETAIL: STATUS regenerated, unchanged or failed; FILES git diff --stat's summary. The
 diff is left in the working tree (new files added with git add -N) to review and commit." \
-  --opt "-a --all: Every recipe that has an app" \
+  --opt "-a --all: Every app that has a recipe" \
   --table "APP:app STATUS:status FILES:files DETAIL:detail" \
   --example "cnfs regen single multi" \
   --example "cnfs regen --all"
 cli_cmd promote "Copy a testbed app to the showcase repo
 
-Its committed files (git archive of HEAD: what was reviewed), its recipe and seeds
-(recipes/<app>.yml, <app>-*.rb), into CNFS_SHOWCASE (default: ../showcase beside the recipes
-repo), with .promoted recording the commit it came from. Nothing is committed there. -f
+Its committed files (git archive of HEAD: what was reviewed), its cnfs/ with them, into
+CNFS_SHOWCASE (default: ../showcase beside the repo), with .promoted recording the commit it came from. Nothing is committed there. -f
 replaces an app that is already there." \
   --opt "-f --force: Replace the showcase's copy" \
-  --arg "app: An app of the recipes repo you are in" \
+  --arg "app: An app of the repo you are in" \
   --example "cnfs promote chat" \
   --example "CNFS_SHOWCASE=~/tmp/showcase cnfs promote chat"
 cli_cmd list "Engines, apps and recipes, by layer: partitia, appwork, apps
@@ -268,8 +268,8 @@ cli_cmd list "Engines, apps and recipes, by layer: partitia, appwork, apps
 NAME STATUS LAYER RECIPE PATH, one row for each engine in the catalog (gem-local's links;
 LAYER partitia or appwork, STATUS ok, invalid or uncatalogued: cnfs engine list has the
 rest) and each app in CNFS_APPS_HOME and recipe (LAYER apps; STATUS created or not created).
-An app's RECIPE is what it was made from (as its partitia.yml records it), else the
-<name>.sh or <name>.yml beside it, else a recipe of its name in CNFS_RECIPES_PATH. A NAME is
+An app's RECIPE is its cnfs/recipe.yml; one not made yet, the
+<name>.sh or <name>.yml in CNFS_APPS_HOME, or its file in CNFS_RECIPES_PATH. A NAME is
 what the other commands take as a target." \
   --alias ls \
   --table "NAME:name STATUS:status LAYER:layer RECIPE:recipe PATH:path" \
@@ -487,7 +487,7 @@ cli_help_epilogue() {
 
 cli_topic getting-started "A new app, from nothing to signed in and smoke-tested"
 cli_topic recipes "What a recipe is, where cnfs new finds it, the engine catalog"
-cli_topic services "An app's services: its <name>.yml, how cnfs up binds them, secrets"
+cli_topic services "An app's services: its cnfs/cnfs.yml, how cnfs up binds them, secrets"
 cli_topic tenants "Multi-tenant apps: tenants as subdomains of localhost"
 cli_topic engines "The engine contract, the dummy app, moving between them"
 cli_topic settings "Every setting, and where they are kept"
@@ -534,16 +534,20 @@ takes the first one found in:
   3. ~/.config/rails/recipes, the shipped ones: single (one tenant) and
      multi (multi-tenant), the partitia engines, wired
 
-Beside the app, in CNFS_APPS_HOME:
-  <name>.yml   merged over the recipe, for this app alone
-  <name>.sh    runs instead of rails new (CNFS_APP and CNFS_RECIPE set):
-               an app's own setup script
+A <name>.sh in CNFS_APPS_HOME runs instead of rails new (CNFS_APP and
+CNFS_RECIPE set): an app's own setup script.
+
+The app then has a cnfs/ of its own, all that cnfs reads of it:
+  recipe.yml   its copy of the recipe (recipe: the one it came from);
+               cnfs regen and cnfs template apply read it
+  cnfs.yml     how it is run: services:, seeds:
+  seeds/       the recipe's seeds file, or a seed set (seed.yml)
+  keep         what cnfs regen puts back, one path a line
 
 A recipe names engines; the engine catalog (~/.config/rails/catalog.rb,
 over the engines' gemspec metadata) resolves the rest: what each one
 requires and the order they install in. cnfs engine list shows it.
-cnfs list shows the apps and the recipes not made yet; the recipe an app
-was made from is recorded in its partitia.yml.
+cnfs list shows the apps and the recipes not made yet.
 TOPIC
 }
 
@@ -551,8 +555,7 @@ topic_services() {
   cat <<'TOPIC'
 The pcm services an app uses in development are the app's to say, not its
 engines' (in production its config points at real endpoints): services:
-in its <name>.yml, beside the app in CNFS_APPS_HOME (or recipes/<name>.yml
-in a recipes repo such as the testbed):
+in the app's cnfs/cnfs.yml:
 
   services: [authentik, telemetry, glitchtip]
 
@@ -828,17 +831,24 @@ cmd_new() {
   if [[ -n "$recipe" ]]; then
     recipe_file="$(_recipe_path "$home" "$recipe")" ||
       anfs_fail "$CLI_EX_USAGE" "no recipe $recipe (there are: $(_recipes "$home" | paste -sd' ' -))"
+  elif [[ -f "$home/$name.yml" ]]; then
+    recipe_file="$home/$name.yml"
   fi
 
+  # The person's cnfs.yml (services:, seeds:) outlives a replacement
+  local run_yml="" rc=0
   if [[ -e "$dir" ]]; then
     ${CLI_OPT[force]:-false} || die "$(anfs_display "$dir") is already there; -f replaces it"
+    [[ -z "$recipe_file" || "$(cd -P "${recipe_file%/*}" && pwd -P)/" != "$(cd -P "$dir" && pwd -P)"/* ]] ||
+      die "the recipe $(anfs_display "$recipe_file") is inside $(anfs_display "$dir"), which -f removes"
+    [[ ! -f "$dir/cnfs/cnfs.yml" ]] || { run_yml="$(mktemp)"; cp -p "$dir/cnfs/cnfs.yml" "$run_yml"; }
     rm -rf "$dir"
     anfs_info "Removed $(anfs_display "$dir")"
   fi
 
   case "$CNFS_GEM_SOURCE" in
     gemstash) # The recipe's engines come from the gem server: it has to answer
-      [[ -z "$recipe_file" && ! -f "$home/$name.yml" ]] || _gems_ensure ;;
+      [[ -z "$recipe_file" ]] || _gems_ensure ;;
     local) ;;
     *) anfs_fail "$CLI_EX_USAGE" "CNFS_GEM_SOURCE is gemstash or local, not '$CNFS_GEM_SOURCE'" ;;
   esac
@@ -846,18 +856,21 @@ cmd_new() {
   export CNFS_GEM_SOURCE CNFS_GEMS_URL
 
   [[ -z "$recipe_file" ]] || anfs_info "Recipe: $(anfs_display "$recipe_file")"
-  [[ ! -f "$home/$name.yml" || "$home/$name.yml" == "$recipe_file" ]] || anfs_info "Recipe: $(anfs_display "$home/$name.yml")"
   # gem-local's RUBYLIB unset (as cnfs test and up): the app loads the gems its Gemfile names,
   # not whatever checkouts the shell puts first on the load path
   if [[ -f "$home/$name.sh" ]]; then
     anfs_info "Running $(anfs_display "$home/$name.sh")"
-    (cd "$home" && unset RUBYLIB && CNFS_APP="$name" CNFS_RECIPE="$recipe_file" bash "./$name.sh" "$@")
+    (cd "$home" && unset RUBYLIB && CNFS_APP="$name" CNFS_RECIPE="$recipe_file" bash "./$name.sh" "$@") || rc=$?
   elif [[ -n "$recipe_file" ]]; then
-    (cd "$home" && unset RUBYLIB && CNFS_RECIPE="$recipe_file" rails new "$name" "$@")
+    (cd "$home" && unset RUBYLIB && CNFS_RECIPE="$recipe_file" rails new "$name" "$@") || rc=$?
   else
-    (cd "$home" && unset RUBYLIB && rails new "$name" "$@")
+    (cd "$home" && unset RUBYLIB && rails new "$name" "$@") || rc=$?
   fi
 
+  if [[ -n "$run_yml" ]]; then
+    mkdir -p "$dir/cnfs" && mv "$run_yml" "$dir/cnfs/cnfs.yml"
+  fi
+  [[ $rc -eq 0 ]] || exit "$rc"
   [[ -d "$dir" ]] || die "no app at $(anfs_display "$dir") afterwards"
   _new_services "$dir" "$recipe_file"
   _cd_to "$dir"
@@ -882,9 +895,9 @@ cmd_list() {
 
   while IFS= read -r name; do
     [[ -n "$name" ]] || continue
-    # What the app recorded (partitia.yml, written by the partitia template), else <name>.sh/.yml
-    recipe="$(sed -nE "s/^recipe:[[:space:]]*[\"']?([A-Za-z0-9_-]+).*/\1/p" "$home/$name/partitia.yml" 2>/dev/null | head -n 1 || true)"
-    [[ -z "$recipe" ]] || recipe="$(_recipe_path "$home" "$recipe" || echo "$recipe")"
+    # The app's own (cnfs/recipe.yml), else <name>.sh/.yml
+    recipe="$home/$name/cnfs/recipe.yml"
+    [[ -f "$recipe" ]] || recipe=""
     [[ -n "$recipe" ]] || for f in "$home/$name.sh" "$home/$name.yml"; do
       [[ -f "$f" ]] && { recipe="$f"; break; }
     done
@@ -1093,7 +1106,7 @@ cmd_up() {
   elif ! _port_free "$port"; then
     die "port $port is busy"
   fi
-  # Its services (its <name>.yml's), up and bound for this port
+  # Its services (its cnfs/cnfs.yml's), up and bound for this port
   ${CLI_OPT[no-services]:-false} || CNFS_PORT="$port" _up_services "$app"
 
   cd "$app"
@@ -1238,36 +1251,40 @@ cmd_logs() {
   exec tail -n "$n" "$log"
 }
 
-# --- regen, promote: a recipes repo's apps ------------------------------------------------------
+# --- regen, promote: a repo of apps (the testbed) ------------------------------------------------
 
-# The recipes repo you are in: the git root with a recipes/ dir
-_recipes_root() {
-  local root
-  root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not in a git repo (a recipes repo: the testbed)"
-  [[ -d "$root/recipes" ]] || die "no recipes/ in $(anfs_display "$root"): not a recipes repo"
-  echo "$root"
+# The repo of apps you are in: the git root
+_apps_root() {
+  git rev-parse --show-toplevel 2>/dev/null || die "not in a git repo (a repo of apps: the testbed)"
 }
 
-# One app: keep what <name>.keep lists, new -f, put it back, the diff's summary as a row
+# One app: keep its cnfs/ and what cnfs/keep lists, new -f from its recipe, put them back, the
+# diff's summary as a row
 _regen_app() {
-  local root="$1" name="$2" keep="$1/recipes/$2.keep" stash="" line files rc=0 log
+  local root="$1" name="$2" stash line files rc=0 log
+  local app="$root/$name"
   log="$CNFS_STATE_HOME/regen/$name.log"
   mkdir -p "$CNFS_STATE_HOME/regen"
-  if [[ -f "$keep" && -d "$root/$name" ]]; then
-    stash="$(mktemp -d)"
+  stash="$(mktemp -d)"
+  mkdir "$stash/app" "$stash/recipe"
+  cp -Rp "$app/cnfs" "$stash/app/cnfs"
+  if [[ -f "$app/cnfs/keep" ]]; then
     while IFS= read -r line; do
       line="${line%%#*}" line="${line%"${line##*[![:space:]]}"}"
-      [[ -n "$line" && -e "$root/$name/$line" ]] || continue
-      mkdir -p "$stash/$(dirname "$line")"
-      cp -Rp "$root/$name/$line" "$stash/$line"
-    done < "$keep"
+      [[ -n "$line" && -e "$app/$line" ]] || continue
+      mkdir -p "$stash/app/$(dirname "$line")"
+      cp -Rp "$app/$line" "$stash/app/$line"
+    done < "$app/cnfs/keep"
   fi
-  (cd "$root" && CNFS_APPS_HOME="$root" CNFS_RECIPES_PATH="$root/recipes${CNFS_RECIPES_PATH:+:$CNFS_RECIPES_PATH}" \
+  # Its recipe under the app's name, its seeds beside it, where cnfs new looks first
+  cp -Rp "$app/cnfs/." "$stash/recipe/"
+  mv "$stash/recipe/recipe.yml" "$stash/recipe/$name.yml"
+  (cd "$root" && CNFS_APPS_HOME="$root" CNFS_RECIPES_PATH="$stash/recipe${CNFS_RECIPES_PATH:+:$CNFS_RECIPES_PATH}" \
     "$0" new -f -q "$name" "$name" > "$log" 2>&1 < /dev/null) || rc=$?
-  if [[ -n "$stash" ]]; then
-    (cd "$stash" && find . -mindepth 1 -maxdepth 1 -exec cp -Rp {} "$root/$name/" \;)
-    rm -rf "$stash"
-  fi
+  mkdir -p "$app"
+  rm -rf "$app/cnfs"
+  (cd "$stash/app" && find . -mindepth 1 -maxdepth 1 -exec cp -Rp {} "$app/" \;)
+  rm -rf "$stash"
   # A plain dir of the repo: rails new's own repo goes (--skip-git would also skip the
   # .gitignore the templates write to)
   # .git can still be written to as rails new's git exits (rm: Directory not empty): once more
@@ -1285,20 +1302,20 @@ _regen_app() {
 
 cmd_regen() {
   local root f name row rows="" failed=0
-  root="$(_recipes_root)"
+  root="$(_apps_root)"
   local -a names=()
   if ${CLI_OPT[all]:-false}; then
-    for f in "$root"/recipes/*.yml; do
-      name="${f##*/}" name="${name%.yml}"
+    for f in "$root"/*/cnfs/recipe.yml; do
+      name="${f%/cnfs/recipe.yml}" name="${name##*/}"
       [[ -f "$root/$name/config/application.rb" ]] && names+=("$name")
     done
   fi
   for name in ${CLI_PATTERNS[@]+"${CLI_PATTERNS[@]}"}; do
-    [[ -f "$root/recipes/$name.yml" ]] || anfs_fail "$CLI_EX_USAGE" "no recipe $name in $(anfs_display "$root/recipes")"
+    [[ -f "$root/$name/cnfs/recipe.yml" ]] || anfs_fail "$CLI_EX_USAGE" "no app $name with a cnfs/recipe.yml in $(anfs_display "$root")"
     names+=("$name")
   done
   CLI_PATTERNS=()
-  [[ ${#names[@]} -gt 0 ]] || anfs_fail "$CLI_EX_USAGE" "name the recipes to regenerate, or --all"
+  [[ ${#names[@]} -gt 0 ]] || anfs_fail "$CLI_EX_USAGE" "name the apps to regenerate, or --all"
   for name in "${names[@]}"; do
     anfs_info "Regenerating $name" >&2
     row="$(_regen_app "$root" "$name")" || failed=1
@@ -1309,9 +1326,9 @@ cmd_regen() {
 }
 
 cmd_promote() {
-  local app="$1" root show dest sha f
+  local app="$1" root show dest sha
   [[ "$app" =~ ^[a-zA-Z][a-zA-Z0-9_-]*$ ]] || anfs_fail "$CLI_EX_USAGE" "not an app name: $app"
-  root="$(_recipes_root)"
+  root="$(_apps_root)"
   [[ -f "$root/$app/config/application.rb" ]] || die "no app $app in $(anfs_display "$root")"
   [[ -n "$(git -C "$root" ls-files -- "$app" | head -n 1)" ]] || die "$app is not committed in $(anfs_display "$root"): promote what was reviewed"
   [[ -z "$(git -C "$root" status --porcelain -- "$app")" ]] || warn "$app has uncommitted changes: they are not promoted (HEAD is)"
@@ -1325,13 +1342,9 @@ cmd_promote() {
   fi
   sha="$(git -C "$root" rev-parse --short HEAD)"
   git -C "$root" archive --format=tar HEAD -- "$app" | tar -x -C "$show"
-  mkdir -p "$show/recipes"
-  for f in "$root/recipes/$app.yml" "$root/recipes/$app"-*.rb "$root/recipes/$app.keep"; do
-    [[ -f "$f" ]] && cp -p "$f" "$show/recipes/"
-  done
   printf 'from: %s\ncommit: %s\npromoted: %s\n' "$(anfs_display "$root")/$app" "$sha" "$(date -u +%Y-%m-%d)" > "$dest/.promoted"
   anfs_item "$app" promoted "$(anfs_display "$dest") (from $sha)"
-  anfs_next "git -C $(anfs_display "$show") add $app recipes && git -C $(anfs_display "$show") commit"
+  anfs_next "git -C $(anfs_display "$show") add $app && git -C $(anfs_display "$show") commit"
 }
 
 # --- rails, rake, bundle: pass-through in the target's dir -------------------------------------
@@ -1474,6 +1487,8 @@ cmd_db_reset() {
   local app file holders
   app="$(_app_target "${1:-}")"
   _db_need_dev "$app"
+  # Before anything is dropped
+  ! ${CLI_OPT[seed]:-false} || _seed_set "$app" >/dev/null
   if ${CLI_OPT[scratch]:-false}; then
     _db_scratch "$app"
     file="$DB_SCRATCH"
@@ -1493,8 +1508,8 @@ cmd_db_reset() {
 
 # --- seed: an app's seed set (partitia-support's Partitia::Support::Seeds, cnfs-yrho) ----------
 
-# The seed set of app $1: seeds: in its <name>.yml (beside the app, else recipes/<name>.yml
-# beside it; a relative path is the yml's), else the app's db/seeds/default
+# The seed set of app $1: seeds: in its cnfs/cnfs.yml (a relative path is the yml's), else its
+# cnfs/seeds, else partitia-support's own default, db/seeds/default (an engine's dummy)
 _seed_set() {
   local app="$1" yml="" set=""
   yml="$(_app_yml "$app" || true)"
@@ -1503,9 +1518,10 @@ _seed_set() {
     [[ -z "$set" || "$set" == /* ]] || set="${yml%/*}/$set"
   fi
   if [[ -z "$set" ]]; then
-    set="$app/db/seeds/default"
+    set="$app/cnfs/seeds"
+    [[ -f "$set/seed.yml" ]] || set="$app/db/seeds/default"
     [[ -f "$set/seed.yml" ]] ||
-      die "$(_app_name "$app") has no seed set: seeds: in ${yml:+$(anfs_display "$yml"), or }$(anfs_display "$set")"
+      die "$(_app_name "$app") has no seed set: a seed.yml in $(anfs_display "$app/cnfs/seeds"), or seeds: in its cnfs/cnfs.yml"
   fi
   [[ -f "$set/seed.yml" ]] || die "no seed set at $(anfs_display "$set") (a directory with seed.yml)"
   (cd "$set" && pwd -P)
@@ -1527,7 +1543,7 @@ _seed() {
   _app_bundles "$app" partitia-support ||
     anfs_fail "$EX_UNAVAIL" "partitia-support is not in $(_app_name "$app")'s bundle (its partitia:seed loads the set)"
   set="$(_seed_set "$app")"
-  out="$(_db_rails "$app" "partitia:seed[$set]" 2>&1)" ||
+  out="$(_db_rails "$app" db:prepare "partitia:seed[$set]" 2>&1)" ||
     { echo "$out" | tail -n 15 >&2; die "partitia:seed failed in $(_app_name "$app")"; }
   while IFS= read -r line; do
     case "$line" in
@@ -1860,10 +1876,10 @@ _check_app() {
   else
     _check fail "SQLite" "config/database.yml's adapter is not sqlite3"
   fi
-  if grep -qE '^recipe:' "$app/partitia.yml" 2>/dev/null; then
-    _check ok "recipe" "$(sed -nE 's/^recipe:[[:space:]]*//p' "$app/partitia.yml" | head -n 1)"
+  if grep -qE '^recipe:' "$app/cnfs/recipe.yml" 2>/dev/null; then
+    _check ok "recipe" "$(sed -nE 's/^recipe:[[:space:]]*//p' "$app/cnfs/recipe.yml" | head -n 1)"
   else
-    _check warn "recipe" "no recipe: in partitia.yml (not made by cnfs new <recipe>)"
+    _check warn "recipe" "no recipe: in cnfs/recipe.yml (not made by cnfs new <recipe>)"
   fi
   if [[ -e "$app/.git" ]] && outer="$(git -C "$app/.." rev-parse --show-toplevel 2>/dev/null)"; then
     _check fail "nested git" "$(anfs_display "$app") is a repo inside $(anfs_display "$outer"): rm -rf .git"
@@ -2881,22 +2897,16 @@ cmd_gems_key() {
   anfs_result stored "$where" created? true
 }
 
-# --- services: the pcm services an app declares in its <name>.yml (cli D5) -----------------------
+# --- services: the pcm services an app declares in its cnfs/cnfs.yml (cli D5) ------------------
 
-# The services cnfs new writes into an app's <name>.yml, by the engine gem in its Gemfile that
+# The services cnfs new writes into an app's cnfs/cnfs.yml, by the engine gem in its Gemfile that
 # talks to them (cli D5: gems don't know pcm). One "gem: services" a line, in the order written.
 CNFS_SERVICE_DEFAULTS='partitia-signin: authentik
 partitia-support: telemetry glitchtip'
 
-# The app's <name>.yml: beside it, else the recipes dir's of its name (as a testbed has it).
-# Prints the path; fails when there is none.
+# The app's cnfs/cnfs.yml, how it is run. Prints the path; fails when there is none.
 _app_yml() {
-  local app="$1" name f
-  name="$(_app_name "$app")"
-  for f in "${app%/*}/$name.yml" "${app%/*}/recipes/$name.yml"; do
-    [[ -f "$f" ]] && { echo "$f"; return 0; }
-  done
-  return 1
+  [[ -f "$1/cnfs/cnfs.yml" ]] && echo "$1/cnfs/cnfs.yml"
 }
 
 # A yml's services:, one a line (a list, or a space-separated string). Nothing when it has none.
@@ -2923,8 +2933,8 @@ _default_services() {
   done <<< "$CNFS_SERVICE_DEFAULTS"
 }
 
-# cnfs new: give the app's <name>.yml its services: (the recipe's, else the defaults), unless it
-# already says them. Made beside the app when it has none.
+# cnfs new: give the app's cnfs/cnfs.yml its services: (the recipe's, else the defaults), unless it
+# already says them. Made when it has none.
 _new_services() {
   local app="$1" recipe="$2" yml list=""
   if yml="$(_app_yml "$app")" && _yml_has_services "$yml"; then return 0; fi
@@ -2935,7 +2945,8 @@ _new_services() {
   fi
   [[ -n "$list" ]] || return 0
   if [[ -z "$yml" ]]; then
-    yml="${app%/*}/$(_app_name "$app").yml"
+    yml="$app/cnfs/cnfs.yml"
+    mkdir -p "$app/cnfs"
     printf -- '---\n' > "$yml"
   fi
   local text=""
@@ -3250,7 +3261,7 @@ _svc_none() {
   if [[ -n "$SVC_YML" ]]; then
     anfs_info "No services: in $(anfs_display "$SVC_YML")" >&2
   else
-    anfs_info "$(_app_name "$SVC_APP") has no <name>.yml beside it (cnfs new writes one, with services:)" >&2
+    anfs_info "$(_app_name "$SVC_APP") has no cnfs/cnfs.yml (cnfs new writes one, with services:)" >&2
   fi
 }
 
