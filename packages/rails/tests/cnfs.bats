@@ -297,16 +297,16 @@ EOF
   [ ! -f "$HOME/apps/demo/keep" ]
 }
 
-@test "apps live in ~/.local/share/cnfs/apps unless set, never the current dir" {
+@test "apps live in ~/.local/share/anfs/tools/cnfs/apps unless set, never the current dir" {
   mkdir -p "$HOME/pkg"
   touch "$HOME/pkg/package.yml" "$HOME/pkg/install.sh"
   cd "$HOME/pkg"
   run "$CNFS" ls
   [ "$status" -eq 0 ]
-  [[ "$output" == *"no apps or recipes in ~/.local/share/cnfs/apps"* ]]
+  [[ "$output" == *"no apps or recipes in ~/.local/share/anfs/tools/cnfs/apps"* ]]
   run "$CNFS" new demo
   [ "$status" -eq 0 ]
-  [ -f "$XDG_DATA_HOME/cnfs/apps/demo/config/application.rb" ]
+  [ -f "$XDG_DATA_HOME/anfs/tools/cnfs/apps/demo/config/application.rb" ]
   [ ! -e "$HOME/pkg/demo" ]
   CNFS_APPS_HOME="$HOME/typo" run "$CNFS" ls
   [ "$status" -eq 1 ]
@@ -332,7 +332,7 @@ exit 0
 EOF
   run "$CNFS" new ghost
   [ "$status" -eq 1 ]
-  [[ "$output" == *"no app at ~/.local/share/cnfs/apps/ghost afterwards"* ]]
+  [[ "$output" == *"no app at ~/.local/share/anfs/tools/cnfs/apps/ghost afterwards"* ]]
 }
 
 # partitia-dev in the catalog, and a bundle that records the generator's run and makes the
@@ -1038,7 +1038,7 @@ EOF
 
 @test "services points pcm's telemetry at the gem's dashboards once, keeping a value set" {
   services_app
-  local env="$XDG_CONFIG_HOME/pcm/containers/telemetry/local.env"
+  local env="$XDG_CONFIG_HOME/anfs/tools/pcm/containers/telemetry/local.env"
   run "$CNFS" services
   [ -f "$HOME/gems/support/dashboards/.keep" ]
   [ "$(cat "$env")" = "GRAFANA_DASHBOARDS_DIR=$HOME/gems/support/dashboards" ]
@@ -1092,7 +1092,7 @@ EOF
   [ "${lines[1]}" = "glitchtip"$'\t'"deprovisioned"$'\t'"project partitia/shop" ]
   [ "${#lines[@]}" -eq 2 ]
   [ ! -e config/partitia_telemetry.local.yml ]
-  [ ! -e "$XDG_CONFIG_HOME/pcm/containers/telemetry/local.env" ]
+  [ ! -e "$XDG_CONFIG_HOME/anfs/tools/pcm/containers/telemetry/local.env" ]
   PCM_FAIL=glitchtip run --separate-stderr "$CNFS" services --down
   [ "$status" -eq 1 ]
   [ "${lines[1]}" = "glitchtip"$'\t'"failed"$'\t'"pcm unbind glitchtip exited 1" ]
@@ -1580,9 +1580,9 @@ EOF2
   [[ "${lines[1]}" == "two"$'\t'"passed"$'\t'"no app or dummy"$'\t'"no Gemfile.lock"$'\t'[0-9]*.[0-9]s ]]
   [[ "$stderr" == *"Total: 2 gems, 0 warnings (1 ignored), 0 advisories, in "* ]]
   # The ignore file and an absolute engine path (a relative one is the dummy's), outside any bundle
-  grep -qxF "brakeman -q --no-pager --no-exit-on-warn --no-exit-on-error -f json -o $XDG_STATE_HOME/cnfs/audit/one.brakeman.json -i $HOME/repo/one/config/brakeman.ignore --add-engines-path $HOME/repo/one $HOME/repo/one/test/dummy RUBYLIB=unset BUNDLE_GEMFILE=unset" "$CALLS"
+  grep -qxF "brakeman -q --no-pager --no-exit-on-warn --no-exit-on-error -f json -o $XDG_STATE_HOME/anfs/tools/cnfs/audit/one.brakeman.json -i $HOME/repo/one/config/brakeman.ignore --add-engines-path $HOME/repo/one $HOME/repo/one/test/dummy RUBYLIB=unset BUNDLE_GEMFILE=unset" "$CALLS"
   grep -qxF "bundle-audit update --quiet in repo" "$CALLS"
-  grep -qxF "bundle-audit check --no-update -F json -o $XDG_STATE_HOME/cnfs/audit/one.bundler-audit.json in one" "$CALLS"
+  grep -qxF "bundle-audit check --no-update -F json -o $XDG_STATE_HOME/anfs/tools/cnfs/audit/one.bundler-audit.json in one" "$CALLS"
   [ "$(grep -c '^brakeman' "$CALLS")" -eq 1 ]
   # --offline: no update; a failed update is a warning, not a stop
   : > "$CALLS"
@@ -1620,7 +1620,7 @@ EOF2
   run --separate-stderr "$CNFS" audit one --offline
   [ "$status" -eq 1 ]
   [[ "$output" == "one"$'\t'"error"$'\t'"brakeman failed"$'\t'"0 advisories"$'\t'* ]]
-  [[ "$stderr" == *"one: brakeman exited 3 (~/.local/state/cnfs/audit/one.brakeman.log)"* ]]
+  [[ "$stderr" == *"one: brakeman exited 3 (~/.local/state/anfs/tools/cnfs/audit/one.brakeman.log)"* ]]
   CNFS_RELEASE_AUDIT=sometimes run --separate-stderr "$CNFS" audit one
   [ "$status" -eq 64 ]
   [[ "$stderr" == *"CNFS_RELEASE_AUDIT is off, warn or block, not 'sometimes'"* ]]
@@ -1638,7 +1638,7 @@ EOF2
   [[ "$output" == "one"$'\t'"passed"$'\t'"3 runs, 6 assertions, 0 failures, 0 errors, 0 skips"$'\t'"-"$'\t'[0-9]*.[0-9]s ]]
   [ "$(cat "$CALLS")" = "mise exec ruby@4.0.7 --"$'\n'"bundle exec rake test in one RUBYLIB=unset" ]
   [[ "$stderr" == *"Ruby 4.0.7: one"* ]]
-  [ -f "$XDG_STATE_HOME/cnfs/test/one.test.log" ]
+  [ -f "$XDG_STATE_HOME/anfs/tools/cnfs/test/one.test.log" ]
   # In the repo, outside a gem: all of the matrix; --rubocop runs RuboCop too
   cd "$HOME/repo"
   : > "$CALLS"
@@ -1659,7 +1659,7 @@ EOF2
   FAIL_GEM=two run --separate-stderr "$CNFS" test
   [ "$status" -eq 1 ]
   [[ "${lines[1]}" == "two"$'\t'"failed"$'\t'"3 runs, 6 assertions, 1 failures, 0 errors, 0 skips"$'\t'"-"$'\t'[0-9]*.[0-9]s ]]
-  [[ "$stderr" == *"two: tests failed (~/.local/state/cnfs/test/two.test.log)"* ]]
+  [[ "$stderr" == *"two: tests failed (~/.local/state/anfs/tools/cnfs/test/two.test.log)"* ]]
   [[ "$stderr" == *"rails test test/models/x_test.rb:12"* ]]
   FAIL_GEM=one run --separate-stderr "$CNFS" lint one
   [ "$status" -eq 1 ]
@@ -1755,7 +1755,7 @@ EOF2
   [[ "${lines[1]}" == "two"$'\t'"passed"$'\t'"4 runs, 9 assertions, 0 failures, 0 errors, 1 skips"$'\t'"-"$'\t'* ]]
   grep -qx "bundle exec rake test in two" "$CALLS"
   [[ "$stderr" == *"Total: 2 gems, 7 examples, 0 failures, 2 pending, in "* ]]
-  [ -f "$XDG_STATE_HOME/cnfs/test/two.test.log" ]
+  [ -f "$XDG_STATE_HOME/anfs/tools/cnfs/test/two.test.log" ]
   # bin/rails test when there is one; a failure and an error are counted, the failed tests said
   mkdir -p two/bin
   printf '#!/usr/bin/env bash\necho "bin/rails $*" >> "$CALLS"\necho "rails test test/models/x_test.rb:7"\necho "4 runs, 9 assertions, 1 failures, 1 errors, 0 skips"\nexit 1\n' > two/bin/rails
@@ -2291,7 +2291,7 @@ EOF2
   cd "$HOME/repo"
   run --separate-stderr "$CNFS" ci one
   [ "$status" -eq 0 ]
-  [ "$(cat "$CALLS")" = "pcm run ruby-ci -- ruby-ci one src=$HOME/repo sibling=$XDG_CACHE_HOME/cnfs/ci/partitia at=.partitia frozen=false" ]
+  [ "$(cat "$CALLS")" = "pcm run ruby-ci -- ruby-ci one src=$HOME/repo sibling=$XDG_CACHE_HOME/anfs/tools/cnfs/ci/partitia at=.partitia frozen=false" ]
   [[ "$stderr" == *"With partitia at .partitia: ~/partitia, committed"* ]]
   # A worktree: its committed work, cloned where the container can read it
   git -C "$HOME/repo" worktree add -q "$HOME/wt" -b wt
@@ -2299,8 +2299,8 @@ EOF2
   : > "$CALLS"
   run --separate-stderr "$CNFS" ci one
   [ "$status" -eq 0 ]
-  grep -q "src=$XDG_CACHE_HOME/cnfs/ci/wt " "$CALLS"
-  [ -d "$XDG_CACHE_HOME/cnfs/ci/wt/.git" ]
+  grep -q "src=$XDG_CACHE_HOME/anfs/tools/cnfs/ci/wt " "$CALLS"
+  [ -d "$XDG_CACHE_HOME/anfs/tools/cnfs/ci/wt/.git" ]
   # No catalog checkout of it: said
   RUBY_LOCAL_GEMS_HOME="$HOME/none" run "$CNFS" ci one
   [ "$status" -eq 1 ]
@@ -2654,7 +2654,7 @@ EOF2
   [ "$(git cat-file -t v0.1.1)" = tag ]
   # Built from the commit (a worktree, gone after), for the gem server; pushed with the key's name
   grep -q "^gem build x-one.gemspec at 0.1.1 host=http://localhost:9292/private RUBYLIB=unset in .*/cnfs-release\." "$CALLS"
-  grep -qx "gem push $XDG_STATE_HOME/cnfs/release/repo-0.1.1/x-one-0.1.1.gem --host http://localhost:9292/private --key gemstash key=none" "$CALLS"
+  grep -qx "gem push $XDG_STATE_HOME/anfs/tools/cnfs/release/repo-0.1.1/x-one-0.1.1.gem --host http://localhost:9292/private --key gemstash key=none" "$CALLS"
   grep -q "gem push .*/x-two-0.1.1.gem" "$CALLS"
   [ "$(git worktree list | wc -l)" -eq 1 ]
   [[ "$stderr" == *"repo v0.1.1: 2 pushed, 0 already there, to http://localhost:9292/private; tagged v0.1.1"* ]]

@@ -654,13 +654,13 @@ TOPIC
 
 topic_settings() {
   cat <<'TOPIC'
-~/.config/cnfs/cnfs.env documents every setting; this machine's values go
-in cnfs.local.env beside it (cnfs config set NAME=value); the environment
-wins over both. cnfs config list shows each one's value and where it is
-from.
+~/.config/anfs/tools/cnfs/cnfs.env documents every setting; this machine's
+values go in cnfs.local.env beside it (cnfs config set NAME=value); the
+environment wins over both. cnfs config list shows each one's value and
+where it is from.
 
   CNFS_APPS_HOME      Where apps are made and their recipes are
-                      (default ~/.local/share/cnfs/apps)
+                      (default ~/.local/share/anfs/tools/cnfs/apps)
   CNFS_RECIPES_PATH   More dirs of recipes, colon-separated, looked in
                       first (e.g. a testbed's recipes/); then
                       CNFS_APPS_HOME, then the shipped ones
@@ -3145,7 +3145,7 @@ _svc_glitchtip() {
 _svc_telemetry() {
   $SVC_DOWN && return 0
   local env_file cur gem dir
-  env_file="${PCM_CONTAINERS_HOME:-${PCM_CONFIG_HOME:-$XDG_CONFIG_HOME/pcm}/containers}/telemetry/local.env"
+  env_file="${PCM_CONTAINERS_HOME:-${PCM_CONFIG_HOME:-$XDG_CONFIG_HOME/anfs/tools/pcm}/containers}/telemetry/local.env"
   cur="$(sed -nE 's/^[[:space:]]*GRAFANA_DASHBOARDS_DIR=//p' "$env_file" 2>/dev/null | sed -n '$p' || true)"
   if [[ -n "$cur" ]]; then
     _svc_row telemetry configured "GRAFANA_DASHBOARDS_DIR=$cur ($(anfs_display "$env_file"))"

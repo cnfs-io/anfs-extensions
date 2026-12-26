@@ -6,7 +6,7 @@ every gem from rubygems.org, and you can `gem push` private gems to it.
 
 There's no official image, so `pcm up` builds `localhost/pcm-gemstash:<version>`
 from [`Containerfile`](./Containerfile) the first time it runs. Storage is sqlite
-plus gem files under `~/.local/share/pcm/volumes/gemstash`.
+plus gem files under `~/.local/share/anfs/tools/pcm/volumes/gemstash`.
 
 ## Run
 
