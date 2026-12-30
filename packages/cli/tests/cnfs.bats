@@ -2271,6 +2271,26 @@ EOF2
   grep -qx "pcm bind authentik --as cnfs/web slug=web user=yann@example.com,beth@example.com" "$CALLS"
 }
 
+@test "seed and services name an app's authentik client alike: CRMApp is crm-app" {
+  seed_app
+  cd "$HOME/web"
+  mkdir -p "$HOME/authentik" "$HOME/web/cnfs"
+  printf '#   user=  the users\n' > "$HOME/authentik/bind"
+  printf -- '---\nservices: [authentik]\n' > "$HOME/web/cnfs/cnfs.yml"
+  stub pcm <<'EOF2'
+case "$1" in
+  path) echo "$HOME/authentik" ;;
+  *) echo "pcm $*" >> "$CALLS" ;;
+esac
+EOF2
+  printf 'module CRMApp\n  class Application\n  end\nend\n' > "$HOME/web/config/application.rb"
+  SIGN_IN=yann run --separate-stderr "$CNFS" seed
+  [ "$status" -eq 0 ]
+  grep -qx "pcm bind authentik --as cnfs/crm-app slug=crm-app user=yann@example.com" "$CALLS"
+  run --separate-stderr "$CNFS" services
+  grep -q "^pcm bind authentik --as cnfs/crm-app slug=crm-app redirect=" "$CALLS"
+}
+
 @test "db reset --seed resets, then loads the seed set; seed needs partitia-support" {
   seed_app
   cd "$HOME/web"

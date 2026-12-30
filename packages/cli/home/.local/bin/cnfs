@@ -2173,7 +2173,7 @@ _seed_authentik_users() {
 # bin/rails partitia:seed[<set>] in app $1 (DATABASE_URL as the caller set it); its counts go to
 # stderr, the people who sign in get authentik users, or are listed as skipped
 _seed() {
-  local app="$1" set out line label email slug SVC_SLUG rc=0
+  local app="$1" set out line label email rc=0
   local -a people=()
   if _seed_ruby "$app"; then
     out="$(_db_rails "$app" db:prepare db:seed 2>&1)" ||
@@ -2195,10 +2195,8 @@ _seed() {
   anfs_item "$(anfs_display "$set")" seeded
   [[ ${#people[@]} -gt 0 ]] || return 0
   if _seed_authentik_users; then
-    slug="$(sed -nE 's/^module[[:space:]]+([A-Za-z0-9_]+).*/\1/p' "$app/config/application.rb" | head -n 1 |
-      sed -E 's/([a-z0-9])([A-Z])/\1-\2/g' | tr '[:upper:]_' '[:lower:]-')"
-    SVC_SLUG="$slug"
-    (IFS=,; _svc_pcm bind authentik "slug=$slug" "user=${people[*]}") || rc=$?
+    _app_slug "$app"
+    (IFS=,; _svc_pcm bind authentik "slug=$SVC_SLUG" "user=${people[*]}") || rc=$?
     [[ $rc -eq 0 ]] || die "pcm bind authentik (users) exited $rc"
     anfs_item authentik "${#people[@]} users"
   else
@@ -3664,6 +3662,14 @@ _svc_read() {
   done <<< "$out"
 }
 
+# App $1's slug, what its authentik client and GlitchTip project are named: read into SVC_SLUG
+# with the rest (_svc_read), and usable, or this dies. services and seed both ask here
+_app_slug() {
+  _svc_read "$1"
+  [[ "$SVC_SLUG" =~ ^[a-z0-9][a-z0-9-]*$ ]] ||
+    die "no usable slug for the app (got '$SVC_SLUG' from config/application.rb's module)"
+}
+
 _svc_row() {
   SVC_ROWS+="$(anfs_row "$1" "$2" "${3:-}")"$'\n'
   case "$2" in failed | mismatch) SVC_FAILED=1 ;; esac
@@ -3903,8 +3909,7 @@ _svc_bind_all() {
   SVC_APP="$1"
   _svc_read "$SVC_APP"
   SVC_ROWS="" SVC_FAILED=0
-  [[ ${#SVC_LIST[@]} -eq 0 || "$SVC_SLUG" =~ ^[a-z0-9][a-z0-9-]*$ ]] ||
-    die "no usable slug for the app (got '$SVC_SLUG' from config/application.rb's module)"
+  [[ ${#SVC_LIST[@]} -eq 0 ]] || _app_slug "$SVC_APP"
   for svc in ${SVC_LIST[@]+"${SVC_LIST[@]}"}; do
     case "$svc" in
       authentik) _svc_authentik ;;
