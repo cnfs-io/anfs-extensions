@@ -1,0 +1,40 @@
+# The contract every implementation of server keeps (pim validate): one virtual machine at a
+# stable public address, HTTP and HTTPS open to everyone, SSH to the networks the deployment names
+# and nothing else. Its SSH user has sudo without a password, so what deploys to it (Kamal, say)
+# can install what it needs; the blueprint installs nothing.
+#
+# The target names the account and the region: `provider: aws`, `config: {region: <region>}`,
+# `credentials:` AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, by reference only.
+#
+# Left out on purpose: DNS (a dns-record deployment whose content is <this deployment>.address),
+# backups, monitoring, a load balancer.
+description: "A server: a Linux virtual machine reached over SSH, serving HTTP and HTTPS at a stable address"
+categories: [compute]
+inputs:
+  name:
+    description: "The server's name, one per account and region: lower-case letters, digits and dashes"
+    required: true
+  ssh_public_key:
+    description: "The public key that may log in (the text of a .pub file); read when the server is made: change it later on the server"
+    required: true
+  ssh_cidrs:
+    description: "The IPv4 networks SSH is open to ([203.0.113.7/32]); everyone only where it says 0.0.0.0/0"
+    required: true
+  size:
+    description: "small (2 GB of memory, the default), medium (4 GB) or large (8 GB); a change restarts the server"
+  disk:
+    description: "The disk, in GB (20, the default); it can grow, never shrink"
+outputs:
+  address:
+    description: "The server's public IPv4 address, the same for as long as the deployment exists"
+  user:
+    description: "The user SSH logs in as, with sudo and no password"
+data:
+  # A server's data is on its own disk, which goes when the machine does. So the machine itself is
+  # what a destroy keeps, still running and still paid for, and its address with it, so that its
+  # data can be fetched. --include-data takes both.
+  aws:
+    aws_instance.this:
+      description: "The server, with its disk: the apps' volumes and databases"
+    aws_eip.this:
+      description: "The server's address: what reaches a kept server"

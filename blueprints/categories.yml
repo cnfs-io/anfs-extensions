@@ -1,0 +1,4 @@
+# The categories a blueprint of this source may name in its blueprint.yml (`categories:`), each
+# with what it holds (`pim validate` holds every blueprint to the list).
+categories:
+  compute: "Servers: the machines apps and services run on"

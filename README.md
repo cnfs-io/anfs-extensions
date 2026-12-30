@@ -1,6 +1,6 @@
 # anfs-extensions (cnfs)
 
-cnfs's public anfs source: the resources it publishes (the cnfs CLI, its containers and skill), for anyone to install. It is
+cnfs's public anfs source: the resources it publishes (the cnfs CLI, its containers, blueprint and skill), for anyone to install. It is
 `cnfs-io/anfs-extensions`, the standard name of an organisation's public package repository (talc,
 anfs-xd0jk); cnfs's private `.anfs` holds the organisation itself (its spaces, its people), never
 what is published here. Its resources are `cnfs/<name>` (an address names the organisation, never
@@ -9,6 +9,7 @@ the source), cloned at `~/.local/share/anfs/sources/cnfs/extensions`.
 ```
 packages/<name>/     ppm: package.yml, home/ (linked into $HOME), install.sh, tests/
 containers/<name>/   pcm: compose.yml, .env.schema, README
+blueprints/<name>/   pim: blueprint.yml, <provider>/main.tf and its tests/ (bats tests/blueprints.bats)
 skills/<name>/       psm: SKILL.md
 ```
 
@@ -33,6 +34,10 @@ depend on anfs's, never the other way.
 | --- | --- |
 | [gemstash](containers/gemstash/README.md) | RubyGems caching mirror and private gem server |
 | [ruby-ci](containers/ruby-ci/README.md) | A repo's Ruby CI job, run on this machine in a throwaway Linux container |
+
+| Blueprint | What it makes |
+| --- | --- |
+| [server](blueprints/server/blueprint.yml) | A Linux virtual machine at a stable address: HTTP and HTTPS open, SSH to the networks named (AWS) |
 
 | Skill | What it is |
 | --- | --- |
