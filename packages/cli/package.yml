@@ -3,6 +3,9 @@ description: "cnfs: make, serve and check Rails apps and engines on Partitia"
 author: rjayroach
 categories: [pde]
 # The cnfs CLI, out of cnfs/rails (cnfs-5rrl): it reads cnfs/rails's templates, recipes and
-# engine catalog (~/.config/rails) and runs its gems (brakeman, bundler-audit), hence the dependency
+# engine catalog (~/.config/rails) and runs its gems (brakeman, bundler-audit), hence the dependency.
+# pcm runs the apps' services, the gem server and ruby-ci: over anfs rpc, and the command for what
+# that cannot carry yet (cnfs-2r0u)
 depends:
+  - anfs/pcm
   - cnfs/rails

@@ -3287,3 +3287,8 @@ EOF
   [[ "$stderr" == *"push with <GEM_HOST_API_KEY> refused"* && "$stderr" == *"gem push x-one-0.1.0.gem"*"failed"* ]]
   [[ "$output$stderr" != *s3cr3tk3y* ]]
 }
+
+@test "package.yml declares every package whose tool cnfs calls: anfs/pcm, cnfs/rails" {
+  run ruby -ryaml -e 'puts YAML.load_file(ARGV[0])["depends"].sort' "$BATS_TEST_DIRNAME/../package.yml"
+  [ "$output" = "anfs/pcm"$'\n'"cnfs/rails" ]
+}
