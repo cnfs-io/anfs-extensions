@@ -24,7 +24,7 @@ properties:
       minLength: 1
   seeds:
     title: Seeds
-    description: The app's seed set, a directory (relative to this file); left out, cnfs/seeds.
+    description: The app's seed set, a directory (relative to this file, or under ~/); left out, cnfs/seeds.
     type: string
     minLength: 1
   deploy:

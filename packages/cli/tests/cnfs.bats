@@ -529,7 +529,8 @@ EOF2
   [[ "${lines[0]}" == demo$'\t'* && "${lines[1]}" == multi$'\t'* ]]
   run "$CNFS" list --status=created --sort=-name --columns=name,path
   [ "$output" = "single"$'\t'"~/apps/single"$'\n'"demo"$'\t'"~/apps/demo" ]
-  run "$CNFS" list --status='^created'
+  # Globs, a comma list of them; no NOT: a ^ is a character like any other (table.sh)
+  run "$CNFS" list --status='not*'
   [ "$output" = "multi"$'\t'"not created"$'\t'"apps"$'\t'"~/apps/multi.yml"$'\t'"-" ]
   run "$CNFS" list --bogus=x
   [ "$status" -eq 64 ]
@@ -2202,8 +2203,8 @@ seed_app() {
   printf '    partitia-dev (0.1.0)\n    partitia-support (0.1.0)\n' > "$HOME/web/Gemfile.lock"
   cat > "$HOME/web/bin/rails" <<'EOF2'
 #!/usr/bin/env bash
-echo "$* RAILS_ENV=$RAILS_ENV DATABASE_URL=${DATABASE_URL:-}" >> "$CALLS"
-if [[ " $* " == *" partitia:seed["* ]]; then
+echo "$* RAILS_ENV=$RAILS_ENV DATABASE_URL=${DATABASE_URL:-}${SEED_SET:+ SEED_SET=$SEED_SET}" >> "$CALLS"
+if [[ " $* " == *" partitia:seed "* ]]; then
   echo "booting noise"
   echo "people: 2 created, 0 updated, 0 unchanged"
   for p in ${SIGN_IN:-}; do printf 'partitia:seed:sign_in\t%s\t%s@example.com\n' "$p" "$p"; done
@@ -2219,19 +2220,31 @@ EOF2
   cd "$HOME/web"
   run --separate-stderr "$CNFS" seed
   [ "$status" -eq 0 ]
-  grep -qx "db:prepare partitia:seed\[$HOME/web/db/seeds/default\] RAILS_ENV=development DATABASE_URL=" "$CALLS"
+  grep -qx "db:prepare partitia:seed RAILS_ENV=development DATABASE_URL= SEED_SET=$HOME/web/db/seeds/default" "$CALLS"
   [[ "$stderr" == *"people: 2 created, 0 updated, 0 unchanged"* ]]
   [[ "$stderr" != *"booting noise"* ]]
   : > "$CALLS"
   mkdir -p "$HOME/web/cnfs/seeds"
   touch "$HOME/web/cnfs/seeds/seed.yml"
   run --separate-stderr "$CNFS" seed
-  grep -qx "db:prepare partitia:seed\[$HOME/web/cnfs/seeds\] RAILS_ENV=development DATABASE_URL=" "$CALLS"
+  grep -qx "db:prepare partitia:seed RAILS_ENV=development DATABASE_URL= SEED_SET=$HOME/web/cnfs/seeds" "$CALLS"
   : > "$CALLS"
   printf 'services: []\nseeds: ../../sets/lgat  # LGAT'"'"'s\n' > "$HOME/web/cnfs/cnfs.yml"
   run --separate-stderr "$CNFS" seed
   [ "$status" -eq 0 ]
-  grep -qx "db:prepare partitia:seed\[$HOME/sets/lgat\] RAILS_ENV=development DATABASE_URL=" "$CALLS"
+  grep -qx "db:prepare partitia:seed RAILS_ENV=development DATABASE_URL= SEED_SET=$HOME/sets/lgat" "$CALLS"
+  # A path rake would split, and one from home
+  mkdir -p "$HOME/sets/s,x [1]"
+  touch "$HOME/sets/s,x [1]/seed.yml"
+  printf 'seeds: "../../sets/s,x [1]"\n' > "$HOME/web/cnfs/cnfs.yml"
+  run --separate-stderr "$CNFS" seed
+  [ "$status" -eq 0 ]
+  grep -qxF "db:prepare partitia:seed RAILS_ENV=development DATABASE_URL= SEED_SET=$HOME/sets/s,x [1]" "$CALLS"
+  : > "$CALLS"
+  printf 'seeds: ~/sets/lgat\n' > "$HOME/web/cnfs/cnfs.yml"
+  run --separate-stderr "$CNFS" seed
+  [ "$status" -eq 0 ]
+  grep -qx "db:prepare partitia:seed RAILS_ENV=development DATABASE_URL= SEED_SET=$HOME/sets/lgat" "$CALLS"
   printf 'seeds: nowhere\n' > "$HOME/web/cnfs/cnfs.yml"
   run --separate-stderr "$CNFS" seed
   [ "$status" -eq 1 ]
@@ -2254,7 +2267,7 @@ EOF2
   ! grep -q 'partitia:seed' "$CALLS"
   touch cnfs/seeds/seed.yml
   run --separate-stderr "$CNFS" seed
-  grep -q "partitia:seed\[$HOME/web/cnfs/seeds\]" "$CALLS"
+  grep -q "partitia:seed .*SEED_SET=$HOME/web/cnfs/seeds$" "$CALLS"
 }
 
 @test "seed: who signs in gets an authentik user when the bind hook takes users, else a note" {
@@ -2305,7 +2318,7 @@ EOF2
   run --separate-stderr "$CNFS" db reset --seed
   [ "$status" -eq 0 ]
   [ "$(sed -n 1p "$CALLS")" = "partitia:dev:reset RAILS_ENV=development DATABASE_URL=" ]
-  [ "$(sed -n 2p "$CALLS")" = "db:prepare partitia:seed[$HOME/web/db/seeds/default] RAILS_ENV=development DATABASE_URL=" ]
+  [ "$(sed -n 2p "$CALLS")" = "db:prepare partitia:seed RAILS_ENV=development DATABASE_URL= SEED_SET=$HOME/web/db/seeds/default" ]
   printf '    partitia-dev (0.1.0)\n' > "$HOME/web/Gemfile.lock"
   run "$CNFS" seed
   [ "$status" -eq 69 ]

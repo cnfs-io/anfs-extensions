@@ -224,7 +224,7 @@ cli_cmd seed "Load the app's seed set: its engines', its own, its people
 
 A seed set (partitia-support's Partitia::Support::Seeds) is a directory: seed.yml, people.yml
 and each engine's files as its seed schema says. It is seeds: from the app's cnfs/cnfs.yml
-(relative to that file), else cnfs/seeds, else partitia-support's own default,
+(relative to that file; ~/ is home), else cnfs/seeds, else partitia-support's own default,
 db/seeds/default (an engine's dummy). With a Ruby file in cnfs/seeds instead of a set (a
 recipe's), it runs db:seed, which loads it. bin/rails partitia:seed in development: per tenant when seed.yml names
 tenants (provisioned when missing), re-runnable (records found by their natural keys). People
@@ -2130,13 +2130,15 @@ cmd_db_reset() {
 
 # --- seed: an app's seed set (partitia-support's Partitia::Support::Seeds, cnfs-yrho) ----------
 
-# The seed set of app $1: seeds: in its cnfs/cnfs.yml (a relative path is the yml's), else its
+# The seed set of app $1: seeds: in its cnfs/cnfs.yml (a relative path is the yml's, ~/ is HOME), else its
 # cnfs/seeds, else partitia-support's own default, db/seeds/default (an engine's dummy)
 _seed_set() {
   local app="$1" yml="" set=""
   yml="$(_app_yml "$app" || true)"
   if [[ -n "$yml" ]]; then
     set="$(sed -nE "s/^seeds:[[:space:]]*[\"']?([^\"'#]*[^\"'#[:space:]])[\"']?.*/\1/p" "$yml" | head -n 1 || true)"
+    # shellcheck disable=SC2088
+    [[ "$set" != "~/"* ]] || set="$HOME/${set:2}"
     [[ -z "$set" || "$set" == /* ]] || set="${yml%/*}/$set"
   fi
   if [[ -z "$set" ]]; then
@@ -2168,8 +2170,9 @@ _seed_authentik_users() {
   grep -qE '^#[[:space:]]+user=' "$dir/bind" 2>/dev/null
 }
 
-# bin/rails partitia:seed[<set>] in app $1 (DATABASE_URL as the caller set it); its counts go to
-# stderr, the people who sign in get authentik users, or are listed as skipped
+# bin/rails partitia:seed in app $1 (DATABASE_URL as the caller set it), the set as SEED_SET: rake
+# splits a task's argument at commas. Its counts go to stderr, the people who sign in get authentik
+# users, or are listed as skipped
 _seed() {
   local app="$1" set out line label email rc=0
   local -a people=()
@@ -2182,7 +2185,7 @@ _seed() {
   _app_bundles "$app" partitia-support ||
     anfs_fail "$EX_UNAVAIL" "partitia-support is not in $(_app_name "$app")'s bundle (its partitia:seed loads the set)"
   set="$(_seed_set "$app")"
-  out="$(_db_rails "$app" db:prepare "partitia:seed[$set]" 2>&1)" ||
+  out="$(SEED_SET="$set" _db_rails "$app" db:prepare partitia:seed 2>&1)" ||
     { echo "$out" | tail -n 15 >&2; die "partitia:seed failed in $(_app_name "$app")"; }
   while IFS= read -r line; do
     case "$line" in
