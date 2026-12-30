@@ -45,6 +45,7 @@ EOF
   stub tail <<'EOF'
 echo "tail $*" >> "$CALLS"
 EOF
+  rpc_stub
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
   TEMPLATES="$XDG_CONFIG_HOME/rails"
   mkdir -p "$TEMPLATES/templates" "$HOME/apps"
@@ -53,8 +54,69 @@ EOF
 }
 
 stub() {
-  { echo '#!/usr/bin/env bash'; cat; } > "$BATS_TEST_TMPDIR/bin/$1"
+  { echo '#!/usr/bin/env bash'
+    # pcm is called over anfs rpc; only what it cannot carry yet (cnfs-2r0u) runs the command
+    [[ "$1" != pcm ]] || echo '[[ -n "${FAKE_RPC:-}" || "$1" == run || "$*" == "exec -s grafana telemetry -- wget "* ]] || { echo "pcm run directly: $*" | tee -a "$CALLS" >&2; exit 98; }'
+    cat; } > "$BATS_TEST_TMPDIR/bin/$1"
   chmod +x "$BATS_TEST_TMPDIR/bin/$1"
+}
+
+# anfs rpc over the test's pcm stub, run as `pcm <verb> <container> [--as NAME] <settings>...` or
+# `pcm exec [-s NAME] <container> -- <cmd>...`. It holds a request to what rpc.discover says of
+# pcm's methods (2026-12-30): its params and its grant. Requests go to $CALLS.rpc, "<grant> <request>".
+# RPC_ANSWER is answered instead, as given (empty: nothing).
+rpc_stub() {
+  cat > "$BATS_TEST_TMPDIR/bin/anfs" <<'EOF'
+#!/usr/bin/env ruby
+require "json"
+require "open3"
+ARGV.shift == "rpc" or abort("anfs: only rpc is stubbed")
+grant = ARGV[0] == "--grant" ? ARGV[1] : "read"
+METHODS = {
+  "up" => %w[write dry_run yes container passthrough streaming],
+  "down" => %w[write force dry_run yes container passthrough streaming],
+  "bind" => %w[write as dry_run yes container setting streaming],
+  "unbind" => %w[write as dry_run yes container setting streaming],
+  "exec" => %w[write user service yes container cmd passthrough streaming],
+  "list" => %w[read all container status columns sort pattern streaming],
+  "path" => %w[read yes container streaming]
+}
+$stdin.each_line do |line|
+  File.write("#{ENV["CALLS"]}.rpc", "#{grant} #{line}", mode: "a")
+  if ENV.key?("RPC_ANSWER") then print ENV["RPC_ANSWER"]; next end
+  q = JSON.parse(line)
+  answer = ->(h) { puts JSON.generate({ jsonrpc: "2.0", id: q["id"] }.merge(h)) }
+  error = ->(code, message, data = nil) { answer.({ error: { code: code, message: message, data: data }.compact }) }
+  output = ->(h) { puts JSON.generate(jsonrpc: "2.0", method: "call.output", params: { id: q["id"] }.merge(h)) }
+  verb = q["method"][/\Apcm\.container\.(\w+)\z/, 1]
+  needs, *allowed = METHODS[verb]
+  next error.(-32601, "no method #{q["method"]}") unless needs
+  p = q["params"]
+  bad = p.keys - allowed
+  next error.(-32602, "unknown param '#{bad.first}'") if bad.any?
+  next error.(-32002, "refused: a write method (#{verb}) under the read grant") if needs == "write" && grant != "write"
+  argv = case verb
+  when "exec" then [ "exec", *(p["service"] && [ "-s", p["service"] ]), p["container"], "--", *p["cmd"] ]
+  when "list" then %w[ls --json]
+  else [ verb, p["container"], *(p["as"] && [ "--as", p["as"] ]), *p["setting"] ]
+  end
+  out, err, st = Open3.capture3({ "FAKE_RPC" => "1" }, "pcm", *argv, stdin_data: "")
+  data = { exit: st.exitstatus, command: [ "pcm", *argv ] }
+  if p["streaming"]
+    err.each_line(chomp: true) { |l| output.({ out: l }) }
+    if verb == "bind" && !out.empty? then output.({ data: { result: out.lines(chomp: true).to_h { |l| l.split("=", 2) } } })
+    else out.each_line(chomp: true) { |l| output.({ out: l }) }
+    end
+    st.success? ? answer.({ result: { exit: 0 } }) : error.(st.exitstatus, "exit #{st.exitstatus}", data)
+  elsif !st.success? then error.(st.exitstatus, err.lines(chomp: true).last || "exit #{st.exitstatus}", data)
+  elsif verb == "list"
+    rows = JSON.parse(out).select { |r| File.fnmatch(p["container"] || "*", r["container"]) }
+    answer.({ result: p["columns"] ? rows.map { |r| r.slice(*p["columns"].split(",")) } : rows })
+  else answer.({ result: out.chomp })
+  end
+end
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/anfs"
 }
 
 # An engine at $HOME/eng with a test/dummy app
@@ -1223,7 +1285,7 @@ EOF2
   [ "${lines[1]}" = "glitchtip"$'\t'"failed"$'\t'"project partitia/shop gone; error_dsn not removed (fnox)" ]
 }
 
-# An app at $HOME/shop served at localhost:3000 (curl), with GlitchTip and Tempo behind pcm exec.
+# An app at $HOME/shop served at localhost:3000 (curl), with GlitchTip and Tempo behind pcm's exec.
 # bin/rails answers the smoke probe with $PROBE and records the forced error; GlitchTip's count
 # goes up once it was reported. The IdP's redirect carries "sekrit" state: it must never show.
 smoke_app() {
@@ -3102,4 +3164,66 @@ EOF2
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"no push key in local: cnfs gems key first"* ]]
   [ "$(cat VERSION)" = 0.1.1 ]
+}
+
+# --- anfs rpc: how cnfs asks pcm (cnfs-2r0u) ----------------------------------------------------
+
+@test "rpc: a write goes out under the write grant, streaming, each value a JSON string of its own" {
+  SERVICES=authentik TENANTED=1 services_app
+  CNFS_PORT=4000 run --separate-stderr "$CNFS" services
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS.rpc")" = 'write {"jsonrpc":"2.0","id":1,"method":"pcm.container.bind","params":{"container":"authentik","as":"cnfs/shop","setting":["slug=shop","redirect=http://localhost:4000/login-here/callback","redirect_regex=http://[a-z0-9-]+\\.localhost:4000/login-here/callback"],"streaming":true}}' ]
+}
+
+@test "rpc: gems status reads the list under the read grant, by the container's name" {
+  gems_stubs
+  run --separate-stderr "$CNFS" gems status
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS.rpc")" = 'read {"jsonrpc":"2.0","id":1,"method":"pcm.container.list","params":{"container":"cnfs/gemstash","columns":"status"}}' ]
+}
+
+@test "rpc: what pcm says as it works is shown, its result is not" {
+  SERVICES=glitchtip services_app
+  export RPC_ANSWER='{"jsonrpc":"2.0","method":"call.output","params":{"id":1,"data":{"note":"starting anfs/glitchtip"}}}
+{"jsonrpc":"2.0","method":"call.output","params":{"id":1,"out":"a line of podman"}}
+{"jsonrpc":"2.0","method":"call.output","params":{"id":1,"data":{"warning":"low memory"}}}
+{"jsonrpc":"2.0","method":"call.output","params":{"id":1,"out":"{\"result\":{\"DSN\":\"http://sekrit@"}}
+{"jsonrpc":"2.0","method":"call.output","params":{"id":1,"data":{"result":{"DSN":"http://sekrit@localhost:8000/3?a=b","URL":null}}}}
+{"jsonrpc":"2.0","id":1,"result":{"exit":0}}
+'
+  run --separate-stderr "$CNFS" services
+  [ "$status" -eq 0 ]
+  [ "$output" = "glitchtip"$'\t'"provisioned"$'\t'"error_dsn in config/partitia_telemetry.local.yml" ]
+  [[ "$stderr" == *"pcm: starting anfs/glitchtip"* && "$stderr" == *"a line of podman"* ]]
+  [[ "$stderr" == *"pcm: warning: low memory"* && "$stderr" == *"could not be read"* ]]
+  [[ "$stderr" != *sekrit* ]]
+  run ruby -ryaml -e 'puts YAML.load_file("config/partitia_telemetry.local.yml")["error_dsn"]'
+  [ "$output" = "http://sekrit@localhost:8000/3?a=b" ]
+  # -q: the warning, not the progress
+  run --separate-stderr "$CNFS" -q services
+  [[ "$stderr" == *"low memory"* && "$stderr" != *"starting anfs/glitchtip"* ]]
+}
+
+@test "rpc: the API's own error, no response or a needed terminal is said, and fails; pcm is not run instead" {
+  SERVICES=glitchtip services_app
+  RPC_ANSWER='{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"no method pcm.container.bind"}}' run --separate-stderr "$CNFS" services
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"anfs rpc pcm.container.bind: no method pcm.container.bind (-32601)"* ]]
+  [ "$output" = "glitchtip"$'\t'"failed"$'\t'"pcm bind glitchtip exited 70" ]
+  RPC_ANSWER= run --separate-stderr "$CNFS" services
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"anfs rpc pcm.container.bind: no response"* ]]
+  RPC_ANSWER='{"jsonrpc":"2.0","id":1,"error":{"code":77,"message":"needs a terminal","data":{"exit":77,"needs":"terminal","command":["pcm","bind","glitchtip"]}}}' run --separate-stderr "$CNFS" services
+  [[ "$stderr" == *"needs a terminal; run it there: pcm bind glitchtip"* ]]
+  [ "$output" = "glitchtip"$'\t'"failed"$'\t'"pcm bind glitchtip exited 77" ]
+  [ ! -s "$CALLS" ]
+}
+
+@test "rpc: smoke says an API error, and leaves pcm's own to its rows" {
+  smoke_app
+  GT_FAIL=1 run --separate-stderr "$CNFS" smoke --timeout 0
+  [[ "$output" == *"GlitchTip did not answer"* && "$stderr" != *"anfs rpc"* ]]
+  RPC_ANSWER='{"jsonrpc":"2.0","id":1,"error":{"code":124,"message":"timed out after 60s"}}' run --separate-stderr "$CNFS" smoke --timeout 0
+  [[ "$output" == *"GlitchTip did not answer"* ]]
+  [[ "$stderr" == *"anfs rpc pcm.container.exec: timed out after 60s"* ]]
 }
