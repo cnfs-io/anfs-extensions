@@ -57,14 +57,14 @@ EOF
 
 stub() {
   { echo '#!/usr/bin/env bash'
-    # pcm is called over anfs rpc; only what it cannot carry yet (cnfs-2r0u) runs the command
-    [[ "$1" != pcm ]] || echo '[[ -n "${FAKE_RPC:-}" || "$1" == run || "$*" == "exec -s grafana telemetry -- wget "* ]] || { echo "pcm run directly: $*" | tee -a "$CALLS" >&2; exit 98; }'
+    # pcm is called over anfs rpc, never as a command (cnfs-2r0u)
+    [[ "$1" != pcm ]] || echo '[[ -n "${FAKE_RPC:-}" ]] || { echo "pcm run directly: $*" | tee -a "$CALLS" >&2; exit 98; }'
     cat; } > "$BATS_TEST_TMPDIR/bin/$1"
   chmod +x "$BATS_TEST_TMPDIR/bin/$1"
 }
 
 # anfs rpc over the test's pcm stub, run as `pcm <verb> <container> [--as NAME] <settings>...` or
-# `pcm exec [-s NAME] <container> -- <cmd>...`. It holds a request to what rpc.discover says of
+# `pcm exec [-s NAME] <container> -- <cmd>...`, a run's settings in its environment. It holds a request to what rpc.discover says of
 # pcm's methods (2026-12-30): its params and its grant. Requests go to $CALLS.rpc, "<grant> <request>".
 # RPC_ANSWER is answered instead, as given (empty: nothing).
 rpc_stub() {
@@ -75,13 +75,13 @@ require "open3"
 ARGV.shift == "rpc" or abort("anfs: only rpc is stubbed")
 grant = ARGV[0] == "--grant" ? ARGV[1] : "read"
 METHODS = {
-  "up" => %w[write dry_run yes container passthrough streaming],
-  "down" => %w[write force dry_run yes container passthrough streaming],
-  "bind" => %w[write as dry_run yes container setting streaming],
-  "unbind" => %w[write as dry_run yes container setting streaming],
-  "exec" => %w[write user service yes container cmd passthrough streaming],
-  "list" => %w[read all container status columns sort pattern streaming],
-  "path" => %w[read yes container streaming]
+  "up" => %w[write dry_run yes container passthrough streaming rpc_timeout],
+  "down" => %w[write force dry_run yes container passthrough streaming rpc_timeout],
+  "bind" => %w[write as dry_run yes container setting streaming rpc_timeout],
+  "unbind" => %w[write as dry_run yes container setting streaming rpc_timeout],
+  "exec" => %w[write user service yes container cmd passthrough streaming rpc_timeout],
+  "run" => %w[write keep user setting service yes container cmd passthrough streaming rpc_timeout],
+  "list" => %w[read all container status columns sort pattern streaming rpc_timeout]
 }
 $stdin.each_line do |line|
   File.write("#{ENV["CALLS"]}.rpc", "#{grant} #{line}", mode: "a")
@@ -100,17 +100,30 @@ $stdin.each_line do |line|
   argv = case verb
   when "exec" then [ "exec", *(p["service"] && [ "-s", p["service"] ]), p["container"], "--", *p["cmd"] ]
   when "list" then %w[ls --json]
+  when "run" then [ "run", p["container"], "--", *p["cmd"] ]
   else [ verb, p["container"], *(p["as"] && [ "--as", p["as"] ]), *p["setting"] ]
   end
-  out, err, st = Open3.capture3({ "FAKE_RPC" => "1" }, "pcm", *argv, stdin_data: "")
-  data = { exit: st.exitstatus, command: [ "pcm", *argv ] }
-  if p["streaming"]
-    err.each_line(chomp: true) { |l| output.({ out: l }) }
-    if verb == "bind" && !out.empty? then output.({ data: { result: out.lines(chomp: true).to_h { |l| l.split("=", 2) } } })
-    else out.each_line(chomp: true) { |l| output.({ out: l }) }
+  next error.(-32602, "rpc_timeout is seconds, a whole number above 0") unless p.fetch("rpc_timeout", 1).then { |t| t.is_a?(Integer) && t > 0 }
+  env = verb == "run" ? p["setting"].to_h { |x| x.split("=", 2) } : {}
+  out, err, st = Open3.capture3(env.merge("FAKE_RPC" => "1"), "pcm", *argv, stdin_data: "")
+  # a refusal is the tool's own: its reason, field, code, next: and stderr
+  data = { exit: st.exitstatus, command: [ "pcm", *argv ], stderr: err.chomp }
+  reason = nil
+  err.each_line(chomp: true) do |l|
+    if l.start_with?("next: ") then data[:next] = l.delete_prefix("next: ")
+    elsif l.start_with?("{") then JSON.parse(l).then { |h| reason = h["error"]; data.merge!(field: h["field"], code: h["code"]) }
+    else reason ||= l unless l.empty?
     end
-    st.success? ? answer.({ result: { exit: 0 } }) : error.(st.exitstatus, "exit #{st.exitstatus}", data)
-  elsif !st.success? then error.(st.exitstatus, err.lines(chomp: true).last || "exit #{st.exitstatus}", data)
+  end
+  result = verb == "bind" && !out.empty? && { result: out.lines(chomp: true).to_h { |l| l.split("=", 2) } }
+  if p["streaming"]
+    err.each_line(chomp: true) { |l| output.({ stream: "stderr", out: l }) }
+    if result then output.({ stream: "stdout", data: result })
+    else out.each_line(chomp: true) { |l| output.({ stream: "stdout", out: l }) }
+    end
+    st.success? ? answer.({ result: { exit: 0 } }) : error.(st.exitstatus, reason || "exit #{st.exitstatus}", data)
+  elsif !st.success? then error.(st.exitstatus, reason || "exit #{st.exitstatus}", data)
+  elsif result then answer.({ result: [ { note: "bound" }, result ] })
   elsif verb == "list"
     rows = JSON.parse(out).select { |r| File.fnmatch(p["container"] || "*", r["container"]) }
     answer.({ result: p["columns"] ? rows.map { |r| r.slice(*p["columns"].split(",")) } : rows })
@@ -686,12 +699,12 @@ exit "${PCM_RC:-0}"
 EOF
 }
 
-@test "ci runs the workflow's Ruby and gem matrix through pcm run ruby-ci" {
+@test "ci runs the workflow's Ruby and gem matrix through pcm's ruby-ci, its progress apart from its rows" {
   ci_repo
   cd "$HOME/repo/one"
   PCM_ROWS='one\tpassed\t3 examples, 0 failures\tno offenses\ntwo\tpassed\t-\tno offenses\n' run --separate-stderr "$CNFS" ci
   [ "$status" -eq 0 ]
-  [ "$(cat "$CALLS")" = "pcm run ruby-ci -- ruby-ci one two src=$HOME/repo tag=4.0.7" ]
+  [ "$(cat "$CALLS")" = "pcm run cnfs/ruby-ci -- ruby-ci one two src=$HOME/repo tag=4.0.7" ]
   [ "${lines[0]}" = "one"$'\t'"passed"$'\t'"3 examples, 0 failures"$'\t'"no offenses" ]
   [ "${lines[1]}" = "two"$'\t'"passed"$'\t'"-"$'\t'"no offenses" ]
   [[ "$stderr" == *"Ruby 4.0.7: one two"* ]]
@@ -705,7 +718,7 @@ EOF
   cd "$HOME/repo"
   PCM_ROWS='two\tpassed\t-\tno offenses\n' run "$CNFS" ci two
   [ "$status" -eq 0 ]
-  [ "$(cat "$CALLS")" = "pcm run ruby-ci -- ruby-ci two src=$HOME/repo tag=4.0.7" ]
+  [ "$(cat "$CALLS")" = "pcm run cnfs/ruby-ci -- ruby-ci two src=$HOME/repo tag=4.0.7" ]
   run "$CNFS" ci three
   [ "$status" -eq 64 ]
   [[ "$output" == *"three matches no gem in the CI matrix (one two)"* ]]
@@ -713,7 +726,7 @@ EOF
   : > "$CALLS"
   PCM_ROWS='one\tpassed\t-\tno offenses\n' run "$CNFS" ci 'o*'
   [ "$status" -eq 0 ]
-  [ "$(cat "$CALLS")" = "pcm run ruby-ci -- ruby-ci one src=$HOME/repo tag=4.0.7" ]
+  [ "$(cat "$CALLS")" = "pcm run cnfs/ruby-ci -- ruby-ci one src=$HOME/repo tag=4.0.7" ]
 }
 
 @test "ci shows the rows and exits 1 when a gem failed; fails plainly when nothing ran" {
@@ -1021,7 +1034,7 @@ catalog_home() {
 # key is "sekrit": it must never be shown.
 services_app() {
   local tgem="$HOME/gems/support"
-  mkdir -p "$HOME/shop/config" "$HOME/shop/bin" "$HOME/shop/cnfs" "$tgem"
+  mkdir -p "$HOME/shop/config" "$HOME/shop/bin" "$HOME/shop/cnfs" "$tgem/dashboards"
   printf 'module Shop\n  class Application < Rails::Application\n  end\nend\n' > "$HOME/shop/config/application.rb"
   printf 'Rails.application.routes.draw do\n  mount Partitia::Signin::Engine => "/login-here"\nend\n' > "$HOME/shop/config/routes.rb"
   printf 'development:\n  issuer: %s\n  client_id: shop\ntest:\n  issuer: http://authentik.test/\n' \
@@ -1064,7 +1077,7 @@ EOF
   grep -qx "pcm bind authentik --as cnfs/shop slug=shop redirect=http://localhost:4000/login-here/callback" "$CALLS"
   grep -qx "pcm bind glitchtip --as cnfs/shop org=partitia project=shop" "$CALLS"
   [ "${lines[0]}" = "authentik"$'\t'"provisioned"$'\t'"http://localhost:9000/application/o/shop/" ]
-  [[ "${lines[1]}" == "telemetry"$'\t'"configured"$'\t'"GRAFANA_DASHBOARDS_DIR=$HOME/gems/support/dashboards"* ]]
+  [ "${lines[1]}" = "telemetry"$'\t'"provisioned"$'\t'"partitia-support's dashboards in Grafana (~/gems/support/dashboards)" ]
   [ "${lines[2]}" = "glitchtip"$'\t'"provisioned"$'\t'"error_dsn in config/partitia_telemetry.local.yml" ]
   [ "${#lines[@]}" -eq 3 ]
   [[ "$output$stderr" != *sekrit* ]]
@@ -1138,20 +1151,28 @@ EOF
   [ "$(grep -cxF '/config/*.local.yml' .gitignore)" -eq 1 ]
 }
 
-@test "services points pcm's telemetry at the gem's dashboards once, keeping a value set" {
+@test "services binds partitia-support's dashboards into telemetry, for every app the same, and writes no file of pcm's" {
   services_app
-  local env="$XDG_CONFIG_HOME/anfs/tools/pcm/containers/telemetry/local.env"
-  run "$CNFS" services
-  [ -f "$HOME/gems/support/dashboards/.keep" ]
-  [ "$(cat "$env")" = "GRAFANA_DASHBOARDS_DIR=$HOME/gems/support/dashboards" ]
-  run "$CNFS" services
-  [ "$(wc -l < "$env" | tr -d ' ')" = 1 ]
-  echo "GRAFANA_DASHBOARDS_DIR=/mine" > "$env"
-  run "$CNFS" services
-  [[ "$output" == *"telemetry"$'\t'"configured"$'\t'"GRAFANA_DASHBOARDS_DIR=/mine"* ]]
-  [ "$(cat "$env")" = "GRAFANA_DASHBOARDS_DIR=/mine" ]
-  ANFS_PCM_CONFIG_HOME="$HOME/pcmc" run "$CNFS" services
-  [ -f "$HOME/pcmc/containers/telemetry/local.env" ]
+  run --separate-stderr "$CNFS" services
+  [ "$status" -eq 0 ]
+  # Not as the app: two dependents with the same dashboards stop Grafana's provisioning
+  grep -qx "pcm bind telemetry --as cnfs/partitia-support dashboards=$HOME/gems/support/dashboards" "$CALLS"
+  grep -qx "pcm bind glitchtip --as cnfs/shop org=partitia project=shop" "$CALLS"
+  [ ! -e "$XDG_CONFIG_HOME/anfs/tools/pcm" ]
+  # Shared: an app's --down leaves them
+  run "$CNFS" services --down
+  ! grep -q 'unbind telemetry' "$CALLS"
+  # A checkout without them, and none: said, and nothing made or bound
+  rmdir "$HOME/gems/support/dashboards"
+  : > "$CALLS"
+  run --separate-stderr "$CNFS" services
+  [ "$status" -eq 0 ]
+  [ "${lines[1]}" = "telemetry"$'\t'"missing"$'\t'"no ~/gems/support/dashboards" ]
+  [ ! -e "$HOME/gems/support/dashboards" ]
+  rm "$HOME/shop/Gemfile.lock"
+  RUBY_LOCAL_GEMS_HOME="$HOME/none" run --separate-stderr "$CNFS" services
+  [[ "${lines[1]}" == "telemetry"$'\t'"missing"$'\t'"no checkout of partitia-support"* ]]
+  ! grep -q 'bind telemetry' "$CALLS"
 }
 
 @test "services reports a signin config that disagrees with pcm, and exits 1" {
@@ -1194,7 +1215,6 @@ EOF
   [ "${lines[1]}" = "glitchtip"$'\t'"deprovisioned"$'\t'"project partitia/shop" ]
   [ "${#lines[@]}" -eq 2 ]
   [ ! -e config/partitia_telemetry.local.yml ]
-  [ ! -e "$XDG_CONFIG_HOME/anfs/tools/pcm/containers/telemetry/local.env" ]
   PCM_FAIL=glitchtip run --separate-stderr "$CNFS" services --down
   [ "$status" -eq 1 ]
   [ "${lines[1]}" = "glitchtip"$'\t'"failed"$'\t'"pcm unbind glitchtip exited 1" ]
@@ -1296,14 +1316,15 @@ EOF2
   [ "${lines[1]}" = "glitchtip"$'\t'"failed"$'\t'"project partitia/shop gone; error_dsn not removed (fnox)" ]
 }
 
-# An app at $HOME/shop served at localhost:3000 (curl), with GlitchTip and Tempo behind pcm's exec.
-# bin/rails answers the smoke probe with $PROBE and records the forced error; GlitchTip's count
-# goes up once it was reported. The IdP's redirect carries "sekrit" state: it must never show.
+# An app at $HOME/shop served at localhost:3000 (curl), with GlitchTip's and Grafana's APIs (curl
+# too), and pcm's bind giving their read tokens. bin/rails answers the smoke probe with $PROBE and
+# records the forced error; GlitchTip lists its event once it was reported. The IdP's redirect
+# and the tokens carry "sekrit": it must never show.
 smoke_app() {
   mkdir -p "$HOME/shop/config" "$HOME/shop/bin"
   touch "$HOME/shop/config/application.rb"
   printf 'Rails.application.routes.draw do\n  mount Partitia::Signin::Engine => "/login-here"\nend\n' > "$HOME/shop/config/routes.rb"
-  : "${PROBE:=cnfs:slug\tshop\ncnfs:service\tshop\ncnfs:errors\ton\ncnfs:signin\thttp://localhost:9000/application/o/shop/\n}"
+  : "${PROBE:=cnfs:slug\tshop\ncnfs:service\tshop\ncnfs:errors\ton\ncnfs:project\t3\ncnfs:signin\thttp://localhost:9000/application/o/shop/\n}"
   export PROBE REPORTED="$BATS_TEST_TMPDIR/reported"
   cat > "$HOME/shop/bin/rails" <<'EOF2'
 #!/usr/bin/env bash
@@ -1315,7 +1336,7 @@ if [[ "$1" == partitia:iam:bootstrap ]]; then
   else printf 'ROOT=unclaimed\nLINK_TOKEN=tok3n-sekrit\n'; fi
 elif [[ "$3 $4" == *Rails.error.report* ]]; then
   echo "bin/rails $1 $2 $3 error $5" >> "$CALLS"
-  touch "$REPORTED"
+  echo "$5" > "$REPORTED"
 else
   echo "bin/rails $1 $2 $3 probe" >> "$CALLS"
   echo "boot noise"
@@ -1323,9 +1344,28 @@ else
 fi
 EOF2
   chmod +x "$HOME/shop/bin/rails"
+  export SMOKE_APIS="$BATS_TEST_TMPDIR/smoke-apis"
+  cat > "$SMOKE_APIS" <<'EOF2'
+case "$url" in
+  http://localhost:8000/api/0/projects/partitia/shop/events/)
+    [[ "$(cat)" == "Authorization: Bearer gt-sekrit" ]] || exit 22
+    [[ -f "$REPORTED" && -z "${GT_EMPTY:-}" ]] || { echo '[]'; exit; }
+    printf '[{"eventID":"new","contexts":{}},{"eventID":"e1","contexts":{"rails.error":{"cnfs_smoke":"%s"}},"context":null}]\n' "$(cat "$REPORTED")"
+    exit ;;
+  http://localhost:8080/grafana/api/datasources/proxy/uid/tempo/api/search\?*)
+    [[ "$(cat)" == "Authorization: Bearer gf-sekrit" ]] || exit 22
+    if [[ -n "${TEMPO_EMPTY:-}" ]]; then echo '{"traces":[]}'
+    else
+      printf '{"traces":[{"traceID":"old","rootTraceName":"x","startTimeUnixNano":"1000"},{"traceID":"abc123","rootTraceName":"partitia_signin.sessions_controller.login_start","startTimeUnixNano":"%s000000000"}]}\n' "$(( $(date +%s) + 5 ))"
+    fi
+    exit ;;
+esac
+EOF2
   stub curl <<'EOF2'
 url="${*: -1}"
 echo "curl $url" >> "$CALLS"
+[[ "$*" != *sekrit* ]] || echo "a secret in curl's arguments" >> "$CALLS"
+source "$SMOKE_APIS"
 case "$url" in
   */up) printf '%s' "${UP_CODE:-200}" ;;
   */login) printf '%s\n' "${LOGIN:-302 http://localhost:9000/application/o/authorize/?client_id=shop&state=sekrit}" ;;
@@ -1333,20 +1373,14 @@ esac
 EOF2
   stub pcm <<'EOF2'
 case "$*" in
-  "exec -s web glitchtip -- ./manage.py shell -c "*)
-    echo "pcm exec glitchtip" >> "$CALLS"
-    [[ "$*" == *"slug='shop'"* ]] || exit 3
-    [[ -z "${GT_FAIL:-}" ]] || exit 1
-    echo "Warning: noise"
-    if [[ -n "${GT_COUNT:-}" ]]; then echo "cnfs:count $GT_COUNT"
-    elif [[ -f "$REPORTED" ]]; then echo "cnfs:count 4"
-    else echo "cnfs:count 3"; fi ;;
-  "exec -s grafana telemetry -- wget -qO- "*)
-    echo "pcm exec telemetry ${*: -1}" >> "$CALLS"
-    if [[ -n "${TEMPO_EMPTY:-}" ]]; then echo '{"traces":[]}'
-    else
-      printf '{"traces":[{"traceID":"old","rootTraceName":"x","startTimeUnixNano":"1000"},{"traceID":"abc123","rootTraceName":"partitia_signin.sessions_controller.login_start","startTimeUnixNano":"%s000000000"}]}\n' "$(( $(date +%s) + 5 ))"
-    fi ;;
+  "ls --json") printf '[{"container":"glitchtip","status":"%s"},{"container":"telemetry","status":"running"}]\n' "${GT_STATUS:-running}" ;;
+  "bind glitchtip --as cnfs/shop token=read org=partitia project=shop")
+    echo "pcm bind glitchtip" >> "$CALLS"
+    [[ -z "${GT_FAIL:-}" ]] || { printf 'podman says\nbind: no web container\nnext: pcm up glitchtip\n' >&2; exit 1; }
+    printf 'DSN=http://sekrit@localhost:8000/3\nURL=http://localhost:8000/partitia/issues?project=3\nAPI_TOKEN=gt-sekrit\n' ;;
+  "bind telemetry --as cnfs/smoke token=read")
+    echo "pcm bind telemetry" >> "$CALLS"
+    printf 'GRAFANA_URL=http://localhost:8080/grafana\nGRAFANA_TOKEN=gf-sekrit\nOTLP_HTTP=http://x:4318\n' ;;
   "exec -s server authentik -- printenv AUTHENTIK_BOOTSTRAP_PASSWORD")
     echo "pcm exec authentik printenv" >> "$CALLS"
     echo "pw-sekrit" ;;
@@ -1367,6 +1401,7 @@ args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do [[ "${args[$i]}" == -o ]] && out="${args[$((i + 1))]}"; done
 [[ " $* " != *" --data-binary @- "* ]] || data="$(cat)"
 echo "curl $url" >> "$CALLS"
+source "$SMOKE_APIS"
 [[ -z "$data" ]] || echo "$data" >> "$CALLS.stdin"
 case "$url" in
   */up) printf '200' ;;
@@ -1400,17 +1435,18 @@ EOF2
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "/up"$'\t'"ok"$'\t'"200 from http://localhost:3000" ]
   [ "${lines[1]}" = "/login-here/login"$'\t'"ok"$'\t'"302 to http://localhost:9000 (the issuer's host)" ]
-  [ "${lines[2]}" = "error"$'\t'"ok"$'\t'"event in GlitchTip partitia/shop (3 -> 4)" ]
+  [ "${lines[2]}" = "error"$'\t'"ok"$'\t'"event e1 in GlitchTip partitia/shop" ]
   [ "${lines[3]}" = "trace"$'\t'"ok"$'\t'"abc123 (partitia_signin.sessions_controller.login_start) for service.name shop" ]
   [ "${#lines[@]}" -eq 4 ]
   [[ "$output$stderr" != *sekrit* ]]
   grep -qx "bin/rails runner -e development probe" "$CALLS"
   grep -q "^bin/rails runner -e development error [0-9]*-[0-9]*$" "$CALLS"
   grep -qx "curl http://localhost:3000/login-here/login" "$CALLS"
-  # Tempo is asked for the service, inside the telemetry service (no published port)
-  grep -q '^pcm exec telemetry http://tempo:3200/api/search?q=%7Bresource.service.name%3D%22shop%22%7D&' "$CALLS"
-  # The count is taken before the error is reported
-  [ "$(grep -m1 -nE '^(pcm exec glitchtip|bin/rails .* error)' "$CALLS" | cut -d: -f2)" = "pcm exec glitchtip" ]
+  # Tempo is asked for the service, through Grafana's data source; no token in an argument
+  grep -q '^curl http://localhost:8080/grafana/api/datasources/proxy/uid/tempo/api/search?q=%7Bresource.service.name%3D%22shop%22%7D&' "$CALLS"
+  ! grep -q 'a secret in\|pcm exec' "$CALLS"
+  # The binds ask for their time and do not stream
+  [ "$(grep -c '"method":"pcm.container.bind".*"rpc_timeout":300}}$' "$CALLS.rpc")" -eq 2 ]
   run env -u _ANFS_TABLE "$CNFS" smoke --url http://127.0.0.1:4100/ --json
   [[ "$output" == '[{"check":"/up","status":"ok","detail":"200 from http://127.0.0.1:4100"},'* ]]
   CNFS_HOST=172.31.16.185 run --separate-stderr "$CNFS" smoke --timeout 0
@@ -1419,26 +1455,31 @@ EOF2
 
 @test "smoke fails each check that does not hold, with what to do, and exits 1" {
   smoke_app
-  UP_CODE=000 LOGIN="302 http://evil.example/authorize?state=sekrit" GT_COUNT=none TEMPO_EMPTY=1 \
-    run --separate-stderr "$CNFS" smoke --timeout 0
+  UP_CODE=000 LOGIN="302 http://evil.example/authorize?state=sekrit" TEMPO_EMPTY=1 \
+    PROBE="${PROBE/project\\t3/project\\t9}" run --separate-stderr "$CNFS" smoke --timeout 0
   [ "$status" -eq 1 ]
   [ "${lines[0]}" = "/up"$'\t'"fail"$'\t'"nothing at http://localhost:3000 (cnfs up; --url)" ]
   [ "${lines[1]}" = "/login-here/login"$'\t'"fail"$'\t'"302 to http://evil.example, not the issuer's host http://localhost:9000" ]
-  [ "${lines[2]}" = "error"$'\t'"fail"$'\t'"no GlitchTip project partitia/shop (cnfs services)" ]
-  [ "${lines[3]}" = "trace"$'\t'"fail"$'\t'"no trace for service.name shop in Tempo after 0s (pcm up telemetry)" ]
+  [ "${lines[2]}" = "error"$'\t'"fail"$'\t'"the app's error_dsn is project 9, not GlitchTip partitia/shop's 3 (cnfs services)" ]
+  [ "${lines[3]}" = "trace"$'\t'"fail"$'\t'"no trace for service.name shop in Tempo after 0s" ]
   [[ "$output$stderr" != *sekrit* ]]
   ! grep -q ' error ' "$CALLS"
   UP_CODE=503 LOGIN="200 " GT_FAIL=1 run --separate-stderr "$CNFS" smoke --timeout 0
   [ "${lines[0]}" = "/up"$'\t'"fail"$'\t'"503 from http://localhost:3000/up, not 200" ]
   [ "${lines[1]}" = "/login-here/login"$'\t'"fail"$'\t'"200, not a 302 to the IdP" ]
-  [ "${lines[2]}" = "error"$'\t'"fail"$'\t'"GlitchTip did not answer (pcm exec glitchtip; cnfs services)" ]
+  [ "${lines[2]}" = "error"$'\t'"fail"$'\t'"pcm bind glitchtip gave no read token" ]
+  # A check starts nothing: a service that is not up is said
+  : > "$CALLS"
+  GT_STATUS=stopped run --separate-stderr "$CNFS" smoke --timeout 0
+  [ "${lines[2]}" = "error"$'\t'"fail"$'\t'"glitchtip is stopped (pcm up glitchtip)" ]
+  ! grep -q 'bind glitchtip\| error ' "$CALLS"
 }
 
 @test "smoke waits for GlitchTip up to the timeout; error reporting off and no signin are said" {
   smoke_app
-  GT_COUNT=3 run --separate-stderr "$CNFS" smoke --timeout 1
+  GT_EMPTY=1 run --separate-stderr "$CNFS" smoke --timeout 1
   [ "$status" -eq 1 ]
-  [ "${lines[2]}" = "error"$'\t'"fail"$'\t'"no new event in GlitchTip partitia/shop after 1s (3 before)" ]
+  [ "${lines[2]}" = "error"$'\t'"fail"$'\t'"the error is not in GlitchTip partitia/shop after 1s" ]
   [ "${lines[3]}" = "trace"$'\t'"ok"$'\t'"abc123 (partitia_signin.sessions_controller.login_start) for service.name shop" ]
   : > "$CALLS"
   PROBE='cnfs:slug\tshop\ncnfs:service\tshop\ncnfs:errors\toff\n' run --separate-stderr "$CNFS" smoke
@@ -2272,39 +2313,32 @@ EOF2
   grep -q "partitia:seed .*SEED_SET=$HOME/web/cnfs/seeds$" "$CALLS"
 }
 
-@test "seed: who signs in gets an authentik user when the bind hook takes users, else a note" {
+@test "seed: who signs in gets an authentik user, through pcm bind, its refusal said" {
   seed_app
   cd "$HOME/web"
-  mkdir -p "$HOME/authentik"
-  printf '#!/usr/bin/env bash\n#   slug  the app\n' > "$HOME/authentik/bind"
-  stub pcm <<'EOF2'
-case "$1" in
-  path) echo "$HOME/authentik" ;;
-  *) echo "pcm $*" >> "$CALLS" ;;
-esac
-EOF2
   printf 'module Web\n  class Application\n  end\nend\n' > "$HOME/web/config/application.rb"
-  SIGN_IN="yann beth" run --separate-stderr "$CNFS" seed
-  [ "$status" -eq 0 ]
-  [[ "$stderr" == *"authentik users skipped: pcm's authentik bind hook takes no users yet (cnfs-kgf1); who signs in: yann@example.com beth@example.com"* ]]
-  ! grep -q '^pcm' "$CALLS"
-  printf '#   user=  the users\n' >> "$HOME/authentik/bind"
+  stub pcm <<'EOF2'
+echo "pcm $*" >> "$CALLS"
+EOF2
   SIGN_IN="yann beth" run --separate-stderr "$CNFS" seed
   [ "$status" -eq 0 ]
   grep -qx "pcm bind authentik --as cnfs/web slug=web user=yann@example.com,beth@example.com" "$CALLS"
+  # A hook that refuses is an error, not a note
+  stub pcm <<'EOF2'
+echo '{"error":"no such setting","field":"user","code":"unknown"}' >&2; exit 64
+EOF2
+  SIGN_IN="yann" run --separate-stderr "$CNFS" seed
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"pcm: no such setting (user: unknown)"*"pcm bind authentik (users) exited 64"* ]]
 }
 
 @test "seed and services name an app's authentik client alike: CRMApp is crm-app" {
   seed_app
   cd "$HOME/web"
-  mkdir -p "$HOME/authentik" "$HOME/web/cnfs"
-  printf '#   user=  the users\n' > "$HOME/authentik/bind"
+  mkdir -p "$HOME/web/cnfs"
   printf -- '---\nservices: [authentik]\n' > "$HOME/web/cnfs/cnfs.yml"
   stub pcm <<'EOF2'
-case "$1" in
-  path) echo "$HOME/authentik" ;;
-  *) echo "pcm $*" >> "$CALLS" ;;
-esac
+echo "pcm $*" >> "$CALLS"
 EOF2
   printf 'module CRMApp\n  class Application\n  end\nend\n' > "$HOME/web/config/application.rb"
   SIGN_IN=yann run --separate-stderr "$CNFS" seed
@@ -2425,7 +2459,7 @@ EOF2
   cd "$HOME/repo"
   run --separate-stderr "$CNFS" ci one
   [ "$status" -eq 0 ]
-  [ "$(cat "$CALLS")" = "pcm run ruby-ci -- ruby-ci one src=$HOME/repo sibling=$XDG_CACHE_HOME/anfs/tools/cnfs/ci/partitia at=.partitia frozen=false" ]
+  [ "$(cat "$CALLS")" = "pcm run cnfs/ruby-ci -- ruby-ci one src=$HOME/repo sibling=$XDG_CACHE_HOME/anfs/tools/cnfs/ci/partitia at=.partitia frozen=false" ]
   [[ "$stderr" == *"With partitia at .partitia: ~/partitia, committed"* ]]
   # A worktree: its committed work, cloned where the container can read it
   git -C "$HOME/repo" worktree add -q "$HOME/wt" -b wt
@@ -3266,9 +3300,9 @@ events() { cat "$XDG_STATE_HOME"/anfs/events/*/*.jsonl 2>/dev/null || true; }
 @test "rpc: what pcm says as it works is shown, its result is not" {
   SERVICES=glitchtip services_app
   export RPC_ANSWER='{"jsonrpc":"2.0","method":"call.output","params":{"id":1,"data":{"note":"starting anfs/glitchtip"}}}
-{"jsonrpc":"2.0","method":"call.output","params":{"id":1,"out":"a line of podman"}}
+{"jsonrpc":"2.0","method":"call.output","params":{"id":1,"stream":"stderr","out":"a line of podman"}}
 {"jsonrpc":"2.0","method":"call.output","params":{"id":1,"data":{"warning":"low memory"}}}
-{"jsonrpc":"2.0","method":"call.output","params":{"id":1,"out":"{\"result\":{\"DSN\":\"http://sekrit@"}}
+{"jsonrpc":"2.0","method":"call.output","params":{"id":1,"stream":"stdout","out":"{\"result\":{\"DSN\":\"http://sekrit@"}}
 {"jsonrpc":"2.0","method":"call.output","params":{"id":1,"data":{"result":{"DSN":"http://sekrit@localhost:8000/3?a=b","URL":null}}}}
 {"jsonrpc":"2.0","id":1,"result":{"exit":0}}
 '
@@ -3300,13 +3334,41 @@ events() { cat "$XDG_STATE_HOME"/anfs/events/*/*.jsonl 2>/dev/null || true; }
   [ ! -s "$CALLS" ]
 }
 
-@test "rpc: smoke says an API error, and leaves pcm's own to its rows" {
+@test "rpc: a refusal is told from the response's fields; the call's limit is said as the API's" {
   smoke_app
+  # Not streamed: what the tool said on stderr, its reason once, its next
   GT_FAIL=1 run --separate-stderr "$CNFS" smoke --timeout 0
-  [[ "$output" == *"GlitchTip did not answer"* && "$stderr" != *"anfs rpc"* ]]
-  RPC_ANSWER='{"jsonrpc":"2.0","id":1,"error":{"code":124,"message":"timed out after 60s"}}' run --separate-stderr "$CNFS" smoke --timeout 0
-  [[ "$output" == *"GlitchTip did not answer"* ]]
-  [[ "$stderr" == *"anfs rpc pcm.container.exec: timed out after 60s"* ]]
+  [ "$(grep -c 'bind: no web container' <<< "$stderr")" -eq 1 ]
+  [[ "$stderr" == *"podman says"* && "$stderr" == *"next: pcm up glitchtip"* && "$stderr" != *"anfs rpc"* ]]
+  RPC_ANSWER='{"jsonrpc":"2.0","id":1,"error":{"code":124,"message":"timed out after 300s","data":{"exit":124,"command":["pcm"]}}}' \
+    run --separate-stderr "$CNFS" gems down
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"anfs rpc pcm.container.down: timed out after 300s"* ]]
+  # Streamed: shown as it came, not again; a field error's line is the response's to tell
+  SERVICES=glitchtip services_app
+  stub pcm <<'EOF2'
+printf 'pcm: looking\n{"error":"project is not a slug","field":"project","code":"invalid"}\nnext: pcm show glitchtip\n' >&2
+exit 64
+EOF2
+  run --separate-stderr "$CNFS" services
+  [ "$output" = "glitchtip"$'\t'"failed"$'\t'"pcm bind glitchtip exited 64" ]
+  [ "$stderr" = "pcm: looking
+next: pcm show glitchtip
+pcm: project is not a slug (project: invalid)" ]
+}
+
+@test "rpc: ci sends the run's settings as params, streaming, and keeps progress out of its rows" {
+  ci_repo
+  cd "$HOME/repo"
+  stub pcm <<'EOF2'
+echo "ruby-ci: one" >&2
+printf 'one\tpassed\t3 runs\t-\n'
+EOF2
+  run --separate-stderr "$CNFS" ci one
+  [ "$status" -eq 0 ]
+  [ "$output" = "one"$'\t'"passed"$'\t'"3 runs"$'\t'"-" ]
+  [[ "$stderr" == *"ruby-ci: one"* ]]
+  [ "$(cat "$CALLS.rpc")" = 'write {"jsonrpc":"2.0","id":1,"method":"pcm.container.run","params":{"container":"cnfs/ruby-ci","setting":["RUBY_CI_SRC='"$HOME"'/repo","RUBY_CI_TAG=4.0.7","RUBY_CI_BUNDLE_FROZEN=true"],"cmd":["ruby-ci","one"],"streaming":true}}' ]
 }
 
 # --- secrets: what fnox set and gem push say is masked --------------------------------------------

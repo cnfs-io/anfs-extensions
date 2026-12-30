@@ -164,7 +164,7 @@ cli_cmd services "Bind the services in the app's cnfs/cnfs.yml, without serving
 The services: of the app's cnfs/cnfs.yml (cnfs new
 writes it), each bound to the app through pcm bind, as cnfs up does before it serves:
 authentik (an OIDC client, its callback on CNFS_HOST), glitchtip (a project and its DSN),
-telemetry (Grafana's dashboards dir). The app is read, not booted. One row each: SERVICE
+telemetry (partitia-support's dashboards in Grafana). The app is read, not booted. One row each: SERVICE
 STATUS DETAIL. Secrets go to CNFS_SECRETS_STORE, never to the screen. The app is [app] in
 CNFS_APPS_HOME, else the one you are in. Exit 1 if any failed or disagrees with the app's
 config. More: cnfs help services." \
@@ -230,8 +230,7 @@ and each engine's files as its seed schema says. It is seeds: from the app's cnf
 db/seeds/default (an engine's dummy). With a Ruby file in cnfs/seeds instead of a set (a
 recipe's), it runs db:seed, which loads it. bin/rails partitia:seed in development: per tenant when seed.yml names
 tenants (provisioned when missing), re-runnable (records found by their natural keys). People
-who sign in (seed.yml's sign_in) get authentik users when pcm's authentik bind hook takes users;
-until it does they are listed, and skipped." \
+who sign in (seed.yml's sign_in) get authentik users, through pcm bind." \
   "${_scratch[@]}" "${_target[@]}" \
   --example "cnfs seed shop" \
   --example "cnfs seed crm --scratch  # crm's dummy, its default set, on the scratch copy"
@@ -591,8 +590,9 @@ stops them.
               (config/partitia_signin.yml's development): a difference is
               a row "mismatch" (exit 1)
   glitchtip   a project, partitia/<app>; its DSN is a secret
-  telemetry   points Grafana at partitia-support's dashboards/ dir (once;
-              a checkout of it, through gem-local)
+  telemetry   partitia-support's dashboards/ in Grafana, from a checkout of
+              it (gem-local's): one folder all apps share, which --down
+              leaves (pcm unbind telemetry --as cnfs/partitia-support)
 
 Secrets never reach the screen; they go to CNFS_SECRETS_STORE:
   local  config/partitia_<engine>.local.yml in the app (development only;
@@ -732,8 +732,9 @@ warn() { anfs_warn "$@"; }
 # --- anfs's tools over the toolkit API (anfs rpc, cnfs-2r0u) -----------------------------------
 
 # The request, one JSON line: the method, then <param>=<string>, <param>[]=<one more of a list>
-# or <param>:=true|false
+# or <param>:=true|false|<whole number>. Ctrl-C ends it as it does any command, no Ruby trace
 RPC_REQUEST='
+trap("INT", "SYSTEM_DEFAULT")
 method, *words = ARGV.map { |a| a.dup.force_encoding("UTF-8") }
 params = {}
 words.each do |w|
@@ -741,18 +742,26 @@ words.each do |w|
   k or abort("cnfs: not a param: #{w}")
   case op
   when "[]=" then (params[k] ||= []) << v
-  when ":=" then params[k] = v == "true"
+  when ":=" then params[k] = v.match?(/\A\d+\z/) ? v.to_i : v == "true"
   else params[k] = v
   end
 end
 puts JSON.generate(jsonrpc: "2.0", id: 1, method: method, params: params)'
 
-# The response. The result to stdout: a string as it is, a list an element a line (as JSON), a
-# streaming call's {"result":{...}} as KEY=VALUE lines. What a streaming call says goes to stderr
-# as the tool prints it. A result may be a secret: a line that cannot be read is never shown
+# The response. The result to stdout: a string as it is, a list an element a line (as JSON), an
+# action's {"result":{...}} as KEY=VALUE lines. A streaming call's lines as they come, each to the
+# stream the tool wrote it on; its JSON messages to stderr, as the tool prints them. A failure is
+# told from the error's own fields: its message, field and code, next, and its stderr (the last
+# lines) when the call did not stream it. A result may be a secret: a line of stdout that cannot
+# be read is never shown
 RPC_RESPONSE='
+trap("INT", "SYSTEM_DEFAULT")
+$stdout.sync = true
 method, silent, quiet = ARGV[0], ARGV[1] == "true", ARGV[2] == "true"
 tool = method[/\A[^.]+/]
+said = []
+tell = ->(line) { said << line; warn line }
+object = ->(text) { h = JSON.parse(text) rescue nil; h if h.is_a?(Hash) }
 say = lambda do |o|
   bad = %w[failed refused missing invalid rejected].include?(o["status"])
   if o["result"].is_a?(Hash) then o["result"].each { |k, v| puts "#{k}=#{v}" }
@@ -760,9 +769,20 @@ say = lambda do |o|
   elsif quiet && !bad then nil
   elsif o["item"] then warn "  #{[ o["item"].to_s.ljust(12), o["status"].to_s.ljust(10), o["detail"] ].join("  ").rstrip}"
   elsif o["note"] then warn "#{tool}: #{o["note"]}"
-  elsif o["next"] then warn "next: #{o["next"]}"
+  elsif o["next"] then tell.("next: #{o["next"]}")
   elsif (text = o["info"] || o["summary"]) then warn text
   end
+end
+refusal = lambda do |e, data|
+  lines = data["stderr"].to_s.scrub.lines(chomp: true).reject { |l| l.strip.empty? || l.start_with?("next: ") || object.(l) }
+  lines.last(10).each(&tell) if said.empty?
+  text = e["message"].to_s
+  unless text.match?(/\Aexit \d+\z/) || said.include?(text)
+    about = data.values_at("field", "code").compact.join(": ")
+    warn "#{"#{tool}: " unless text.start_with?("#{tool}: ")}#{text}#{" (#{about})" unless about.empty?}"
+  end
+  hint = "next: #{data["next"]}"
+  warn hint if data["next"] && !said.include?(hint)
 end
 rc = nil
 $stdin.set_encoding("UTF-8")
@@ -770,29 +790,37 @@ $stdin.each_line do |line|
   m = JSON.parse(line) rescue nil
   next unless m.is_a?(Hash)
   if m["method"] == "call.output"
-    data, out = m["params"].values_at("data", "out")
-    data ||= JSON.parse(out) rescue nil if out.to_s.start_with?("{")
+    data, out, stream = m["params"].values_at("data", "out", "stream")
+    out = out.to_s
     if data.is_a?(Hash) then say.(data)
-    elsif out.to_s.start_with?("{") then warn "#{tool}: a line of its output could not be read"
-    else warn out
+    elsif stream == "stderr" then tell.(out) unless object.(out)&.key?("error") # the response has it
+    elsif out.start_with?("{")
+      (o = object.(out)) ? say.(o) : warn("#{tool}: a line of its output could not be read")
+    else puts out
     end
   elsif (e = m["error"])
     rc = e["code"].to_i
+    data = e["data"].is_a?(Hash) ? e["data"] : {}
     if !rc.between?(1, 255)
       warn "cnfs: anfs rpc #{method}: #{e["message"]} (#{e["code"]})"
       rc = 70
-    elsif e.dig("data", "needs") == "terminal"
-      warn "cnfs: #{method} needs a terminal; run it there: #{Array(e.dig("data", "command")).join(" ")}"
-    elsif rc == 124
+    elsif data["needs"] == "terminal"
+      warn "cnfs: #{method} needs a terminal; run it there: #{Array(data["command"]).join(" ")}"
+    elsif rc == 124 && !data.key?("stderr") # the limit of the call, not the tool
       warn "cnfs: anfs rpc #{method}: #{e["message"]}"
-    elsif !silent && e["message"] !~ /\Aexit \d+\z/
-      warn "#{tool}: #{e["message"]}"
+    elsif !silent then refusal.(e, data)
     end
   elsif m.key?("result")
     rc = 0
     case (r = m["result"])
     when String then puts r
-    when Array then r.each { |x| puts(x.is_a?(String) ? x : JSON.generate(x)) }
+    when Array
+      r.each do |x|
+        if !x.is_a?(Hash) then puts x
+        elsif x["result"].is_a?(Hash) || x["warning"] then say.(x)
+        elsif (x.keys & %w[item note next info summary]).empty? then puts JSON.generate(x)
+        end
+      end
     when Hash then puts JSON.generate(r) unless r.keys == [ "exit" ]
     end
   end
@@ -802,8 +830,10 @@ exit(rc || 70)'
 
 # Call <method> of an anfs tool: the one place cnfs talks to them. Its result on stdout; returns
 # the tool's exit status, or 70 when the API itself failed (said on stderr, always). -q: the
-# caller says a failure of the tool's. streaming:=true for what may take longer than the API's 60 s.
-# Usage: _rpc [-q] <read|write> <method> [<param>=<value> | <param>[]=<value> | <param>:=<bool>]...
+# caller says a failure of the tool's. streaming:=true shows what the tool says as it works, and has
+# no time limit; any other call ends after 60 s unless rpc_timeout:=<seconds> asks for more (up to
+# the method's x-anfs-timeout: pcm's up and bind 600).
+# Usage: _rpc [-q] <read|write> <method> [<param>=<value> | <param>[]=<value> | <param>:=<bool or number>]...
 _rpc() {
   local silent=false quiet=false rc=0
   [[ "$1" != -q ]] || { silent=true; shift; }
@@ -812,6 +842,12 @@ _rpc() {
   ruby -rjson -e "$RPC_REQUEST" -- "${@:2}" | anfs rpc --grant "$grant" |
     ruby -rjson -e "$RPC_RESPONSE" -- "$method" "$silent" "$quiet" || rc="${PIPESTATUS[2]}"
   return "$rc"
+}
+
+# What pcm says of container $1: running, stopped, ... (nothing: it has none of that name)
+_pcm_status() {
+  _rpc -q read pcm.container.list container="$1" columns=status |
+    ruby -rjson -e 'l = $stdin.gets and puts JSON.parse(l)["status"]'
 }
 
 _need_rails() {
@@ -2165,14 +2201,6 @@ _seed_ruby() {
   return 1
 }
 
-# Whether pcm's authentik bind hook takes users (user=, cnfs-kgf1)
-_seed_authentik_users() {
-  local dir
-  command -v pcm >/dev/null 2>&1 || return 1
-  dir="$(_rpc -q read pcm.container.path container=authentik)" || return 1
-  grep -qE '^#[[:space:]]+user=' "$dir/bind" 2>/dev/null
-}
-
 # bin/rails partitia:seed in app $1 (DATABASE_URL as the caller set it), the set as SEED_SET: rake
 # splits a task's argument at commas. Its counts go to stderr, the people who sign in get authentik
 # users, or are listed as skipped
@@ -2198,14 +2226,14 @@ _seed() {
   done <<< "$out"
   anfs_item "$(anfs_display "$set")" seeded
   [[ ${#people[@]} -gt 0 ]] || return 0
-  if _seed_authentik_users; then
-    _app_slug "$app"
-    (IFS=,; _svc_pcm bind authentik "slug=$SVC_SLUG" "user=${people[*]}") || rc=$?
-    [[ $rc -eq 0 ]] || die "pcm bind authentik (users) exited $rc"
-    anfs_item authentik "${#people[@]} users"
-  else
-    anfs_warn "authentik users skipped: pcm's authentik bind hook takes no users yet (cnfs-kgf1); who signs in: ${people[*]}"
+  if ! command -v pcm >/dev/null 2>&1; then
+    anfs_warn "authentik users skipped: pcm is not installed (ppm install pcm); who signs in: ${people[*]}"
+    return 0
   fi
+  _app_slug "$app"
+  (IFS=,; _svc_pcm bind authentik "slug=$SVC_SLUG" "user=${people[*]}") || rc=$?
+  [[ $rc -eq 0 ]] || die "pcm bind authentik (users) exited $rc"
+  anfs_item authentik "${#people[@]} users"
 }
 
 cmd_seed() {
@@ -2697,11 +2725,14 @@ cmd_ci() {
     anfs_info "With $CI_SIBLING at $CI_SIBLING_PATH: $(anfs_display "$sib_src"), committed" >&2
   fi
 
-  # The command, not _rpc: pcm.container.run takes no settings for the container, and a streaming
-  # call (this takes minutes) mixes its progress into its rows (cnfs-2r0u: anfs's to add)
-  rows="$(RUBY_CI_SRC="$src" RUBY_CI_TAG="$CI_RUBY" RUBY_CI_SIBLING="${sib:-/tmp}" \
-    RUBY_CI_SIBLING_PATH="${sib:+$CI_SIBLING_PATH}" RUBY_CI_BUNDLE_FROZEN="${CI_FROZEN:-true}" \
-    pcm run ruby-ci -- ruby-ci "${gems[@]}")" || rc=$?
+  # Streaming: it takes minutes, its progress (stderr) shown as it comes, its rows (stdout) kept.
+  # By its full name, as GEMS_SERVICE. pcm.container.run declares no x-anfs-timeout, so a call that
+  # did not stream would end at 60 s whatever rpc_timeout asked
+  local -a run=("setting[]=RUBY_CI_SRC=$src" "setting[]=RUBY_CI_TAG=$CI_RUBY"
+    "setting[]=RUBY_CI_BUNDLE_FROZEN=${CI_FROZEN:-true}")
+  [[ -z "$sib" ]] || run+=("setting[]=RUBY_CI_SIBLING=$sib" "setting[]=RUBY_CI_SIBLING_PATH=$CI_SIBLING_PATH")
+  rows="$(_rpc write pcm.container.run container=cnfs/ruby-ci "${run[@]}" "cmd[]=ruby-ci" "${gems[@]/#/cmd[]=}" \
+    streaming:=true)" || rc=$?
   [[ -n "$rows" ]] || die "pcm run ruby-ci failed (exit $rc) before testing anything"
   local dir st specs lint
   while IFS=$'\t' read -r dir st specs lint; do
@@ -3503,8 +3534,7 @@ _gems_status_rows() {
   local st url m k
   url="$(_gems_url)"
   if command -v pcm >/dev/null 2>&1; then
-    st="$(_rpc -q read pcm.container.list container="$GEMS_SERVICE" columns=status |
-      ruby -rjson -e 'l = $stdin.gets and puts JSON.parse(l)["status"]' || true)"
+    st="$(_pcm_status "$GEMS_SERVICE" || true)"
     [[ -n "$st" ]] || st=missing
     anfs_row service "$st" "$GEMS_SERVICE"
   else
@@ -3698,7 +3728,7 @@ _svc_row() {
 
 # pcm bind|unbind <service> for the app, with settings $3...; stdout (the hook's
 # KEY=VALUE lines, secrets among them) into SVC_OUT. Returns pcm's status. pcm's progress goes to
-# stderr. Streaming: bind starts a service that is not running, and waits for it.
+# stderr. Streaming, to show it: bind starts a service that is not running, and waits for it.
 _svc_pcm() {
   local verb="$1" svc="$2" s
   local -a settings=()
@@ -3804,31 +3834,21 @@ _svc_glitchtip() {
   _svc_row glitchtip provisioned "error_dsn in $where"
 }
 
-# Grafana: nothing to provision (no hook); point pcm's telemetry at the repo's dashboards once.
-# pcm reads a service's overrides from $ANFS_PCM_CONFIG_HOME/containers/<name>/local.env.
+# Grafana: partitia-support's dashboards, through telemetry's bind (a folder of their own). Bound
+# for partitia-support, not for the app: every app's are the same files, and Grafana stops
+# provisioning any dependent's dashboards while two have a dashboard of the same uid. So they are
+# shared, and an app's --down leaves them (pcm unbind telemetry --as cnfs/partitia-support).
 _svc_telemetry() {
   $SVC_DOWN && return 0
-  local env_file cur gem dir
-  env_file="${ANFS_PCM_CONFIG_HOME:-$XDG_CONFIG_HOME/anfs/tools/pcm}/containers/telemetry/local.env"
-  cur="$(sed -nE 's/^[[:space:]]*GRAFANA_DASHBOARDS_DIR=//p' "$env_file" 2>/dev/null | sed -n '$p' || true)"
-  if [[ -n "$cur" ]]; then
-    _svc_row telemetry configured "GRAFANA_DASHBOARDS_DIR=$cur ($(anfs_display "$env_file"))"
-    return 0
-  fi
-  gem="$SVC_DASHBOARDS"
-  [[ -z "$gem" ]] || gem="$(anfs_canon "$gem" || true)"
-  [[ -n "$gem" ]] || { _svc_row telemetry missing "no checkout of partitia-support for its dashboards (gem-local build)"; return 0; }
-  dir="$gem/dashboards"
-  if [[ ! -d "$dir" ]]; then
-    # Only in a checkout: never in an installed gem
-    git -C "$gem" rev-parse --is-inside-work-tree >/dev/null 2>&1 ||
-      { _svc_row telemetry missing "no $(anfs_display "$dir")"; return 0; }
-    mkdir -p "$dir" && touch "$dir/.keep"
-    anfs_info "Made $(anfs_display "$dir") (with a .keep; commit it in the gem's repo)" >&2
-  fi
-  mkdir -p "$(dirname "$env_file")"
-  printf 'GRAFANA_DASHBOARDS_DIR=%s\n' "$dir" >> "$env_file"
-  _svc_row telemetry configured "GRAFANA_DASHBOARDS_DIR=$dir (set in $(anfs_display "$env_file"))"
+  local rc=0 dir
+  [[ -n "$SVC_DASHBOARDS" ]] ||
+    { _svc_row telemetry missing "no checkout of partitia-support for its dashboards (gem-local build)"; return 0; }
+  dir="$(anfs_canon "$SVC_DASHBOARDS/dashboards" || true)"
+  [[ -n "$dir" && -d "$dir" ]] ||
+    { _svc_row telemetry missing "no $(anfs_display "$SVC_DASHBOARDS/dashboards")"; return 0; }
+  SVC_SLUG=partitia-support _svc_pcm bind telemetry "dashboards=$dir" || rc=$?
+  [[ $rc -eq 0 ]] || { _svc_row telemetry failed "pcm bind telemetry exited $rc"; return 0; }
+  _svc_row telemetry provisioned "partitia-support's dashboards in Grafana ($(anfs_display "$dir"))"
 }
 
 # Engine $1's setting $2 = $3 in config/partitia_<engine>.local.yml (the value on stdin, never
@@ -3986,10 +4006,10 @@ _up_services() {
   [[ $SVC_FAILED -eq 0 ]] || die "a service did not bind (cnfs services $(_app_name "$app") for the rows)"
 }
 
-# --- smoke: the D6 acceptance, cheap (curl + pcm exec) -------------------------------------------
+# --- smoke: the D6 acceptance, cheap (curl; tokens from pcm bind) -------------------------------------------
 
 # One development boot: the slug (as services has it), the OTel service.name, whether error
-# reporting is on (never the DSN) and signin's issuer
+# reporting is on and to which project's id (never the DSN), and signin's issuer
 SMOKE_PROBE='
 slug = Rails.application.class.module_parent_name.underscore.dasherize.gsub(/[^a-z0-9_-]/, "-")
 puts ["cnfs:slug", slug].join("\t")
@@ -3998,13 +4018,15 @@ if telemetry
   t = Object.const_get(telemetry).new
   puts ["cnfs:service", (t.sdk_service_name || ENV["OTEL_SERVICE_NAME"]).to_s].join("\t")
   puts ["cnfs:errors", t.error_reporting? && defined?(Sentry) && Sentry.initialized? ? "on" : "off"].join("\t")
+  puts ["cnfs:project", Sentry.configuration.dsn&.project_id.to_s].join("\t") if defined?(Sentry) && Sentry.initialized?
 end
 puts ["cnfs:signin", Partitia::Signin::Config.new.issuer.to_s].join("\t") if defined?(Partitia::Signin::Config)
 puts "cnfs:tenanted" if defined?(Partitia::Tenanted)
 '
 
 # The forced error: through the Rails error reporter, as the app reports one (sentry-rails sends
-# it, and flushes at exit). One message, so GlitchTip keeps one issue; the run is in its context
+# it, and flushes at exit). One message, so GlitchTip keeps one issue; the run is in its context,
+# by which its event is found
 SMOKE_ERROR='Rails.error.report(RuntimeError.new("cnfs smoke: a forced error"), handled: true, source: "cnfs.smoke", context: { cnfs_smoke: ARGV.first })'
 
 _smoke_row() {
@@ -4028,34 +4050,64 @@ _smoke_bin_rails() {
   else RAILS_ENV=development "${under[@]}" rails "$@"; fi
 }
 
-# Events in the app's GlitchTip project (org partitia, project <slug>, as services provisions it)
-_smoke_glitchtip_count() {
-  local out n
-  out="$(_rpc -q write pcm.container.exec container=glitchtip service=web cmd[]=./manage.py cmd[]=shell cmd[]=-c cmd[]="
-from apps.issue_events.models import IssueEvent
-from apps.projects.models import Project
-if Project.objects.filter(organization__slug='partitia', slug='$SMOKE_SLUG').exists():
-    print('cnfs:count', IssueEvent.objects.filter(issue__project__organization__slug='partitia', issue__project__slug='$SMOKE_SLUG').count())
-else:
-    print('cnfs:count none')")" || return 1
-  n="$(sed -nE 's/^cnfs:count ([0-9]+|none)$/\1/p' <<< "$out" | sed -n '$p')"
-  [[ -n "$n" ]] || return 1
-  echo "$n"
+# GET $1 with the bearer token $2: on curl's stdin, never an argument
+_smoke_api() {
+  printf 'Authorization: Bearer %s\n' "$2" | curl -fsS --max-time 10 -H @- "$1" 2>/dev/null
 }
 
-# The newest trace for the service that started at or after $1 (epoch seconds), from Tempo's API
-# inside the telemetry service (Tempo publishes no port): "<trace id> <root span name>"
+# pcm bind $1 --as cnfs/$2 token=read, with settings $3...: what it prints (a read token among it)
+# into SVC_OUT. Only for a service that is up: a check starts nothing. Else why not, in SMOKE_WHY
+_smoke_bind() {
+  local svc="$1" as="$2" st s
+  local -a settings=("setting[]=token=read")
+  shift 2
+  for s in "$@"; do settings+=("setting[]=$s"); done
+  st="$(_pcm_status "$svc" || true)"
+  [[ "$st" == running* ]] || { SMOKE_WHY="$svc is ${st:-not running} (pcm up $svc)"; return 1; }
+  SVC_OUT="$(_rpc write pcm.container.bind container="$svc" as="cnfs/$as" "${settings[@]}" rpc_timeout:=300)" ||
+    { SMOKE_WHY="pcm bind $svc gave no read token"; return 1; }
+}
+
+# The app's GlitchTip project (org partitia, project <slug>, as services provisions it): its events'
+# API address, a read token (services --down removes both) and its id, into SMOKE_GT_*
+_smoke_glitchtip() {
+  local url
+  _smoke_bind glitchtip "$SMOKE_SLUG" org=partitia "project=$SMOKE_SLUG" || return 1
+  url="$(_svc_val URL || true)" SMOKE_GT_TOKEN="$(_svc_val API_TOKEN || true)" SMOKE_GT_ID="$(_svc_val DSN || true)"
+  SVC_OUT="" SMOKE_GT_ID="${SMOKE_GT_ID##*/}"
+  [[ "$url" =~ ^https?://[^/]+ && -n "$SMOKE_GT_TOKEN" ]] || { SMOKE_WHY="pcm bind glitchtip printed no URL or API_TOKEN"; return 1; }
+  SMOKE_GT_API="${BASH_REMATCH[0]}/api/0/projects/partitia/$SMOKE_SLUG/events/"
+}
+
+# The id of the event run $1 reported, among the project's newest
+_smoke_event() {
+  _smoke_api "$SMOKE_GT_API" "$SMOKE_GT_TOKEN" | ruby -rjson -e '
+    e = JSON.parse($stdin.read).find { |x| JSON.generate(x.values_at("contexts", "context")).include?(JSON.generate(ARGV[0])) }
+    e ? puts(e["eventID"]) : exit(1)' "$1" 2>/dev/null
+}
+
+# Tempo's API, which publishes no port: through Grafana's proxy to its data source (uid tempo),
+# with a Viewer's token, cnfs's own for every app. Into SMOKE_TEMPO_*
+_smoke_tempo() {
+  local url
+  _smoke_bind telemetry smoke || return 1
+  url="$(_svc_val GRAFANA_URL || true)" SMOKE_TEMPO_TOKEN="$(_svc_val GRAFANA_TOKEN || true)"
+  SVC_OUT=""
+  [[ -n "$url" && -n "$SMOKE_TEMPO_TOKEN" ]] || { SMOKE_WHY="pcm bind telemetry printed no GRAFANA_URL or GRAFANA_TOKEN"; return 1; }
+  SMOKE_TEMPO_API="${url%/}/api/datasources/proxy/uid/tempo"
+}
+
+# The newest trace for the service that started at or after $1 (epoch seconds): "<trace id> <root
+# span name>"
 _smoke_tempo_trace() {
   local since="$1" qs
   qs="$(ruby -ruri -e 'print URI.encode_www_form(q: %({resource.service.name="#{ARGV[0]}"}), start: ARGV[1].to_i - 60, end: Time.now.to_i + 60, limit: 50)' "$SMOKE_SERVICE" "$since")"
-  # The command, not _rpc: pcm.container.exec's argv has no -- before cmd, so pcm takes wget's
-  # options for its own (cnfs-2r0u: anfs's to fix)
-  pcm exec -s grafana telemetry -- wget -qO- "http://tempo:3200/api/search?$qs" 2>/dev/null |
+  _smoke_api "$SMOKE_TEMPO_API/api/search?$qs" "$SMOKE_TEMPO_TOKEN" |
     ruby -rjson -e '
       since = ARGV[0].to_i * 1_000_000_000
       t = (JSON.parse($stdin.read)["traces"] || []).select { |x| x["startTimeUnixNano"].to_i >= since }
                                                   .max_by { |x| x["startTimeUnixNano"].to_i }
-      t ? puts("#{t["traceID"]} #{t["rootTraceName"]}") : exit(1)' "$since"
+      t ? puts("#{t["traceID"]} #{t["rootTraceName"]}") : exit(1)' "$since" 2>/dev/null
 }
 
 # --- smoke --login: the OIDC code flow with a curl cookie jar, headless -----------------------------
@@ -4204,7 +4256,7 @@ cmd_smoke() {
   cd "$SVC_APP"
   _need_rails
 
-  local probe tag a issuer="" signin=false errors=off since
+  local probe tag a issuer="" signin=false errors=off project="" since
   probe="$(_smoke_rails "$SMOKE_PROBE")" || die "the app did not boot (bin/rails runner -e development)"
   SMOKE_SLUG="" SMOKE_SERVICE="" SMOKE_ROWS="" SMOKE_FAILED=0 SMOKE_TENANTED=false
   while IFS=$'\t' read -r tag a; do
@@ -4212,6 +4264,7 @@ cmd_smoke() {
       cnfs:slug) SMOKE_SLUG="$a" ;;
       cnfs:service) SMOKE_SERVICE="$a" ;;
       cnfs:errors) errors="$a" ;;
+      cnfs:project) project="$a" ;;
       cnfs:signin) signin=true issuer="$a" ;;
       cnfs:tenanted) SMOKE_TENANTED=true ;;
     esac
@@ -4259,16 +4312,17 @@ cmd_smoke() {
     else _smoke_row login fail "no partitia-signin in the app"; fi
   fi
 
-  # A forced error, counted in GlitchTip before and after. The async rows: status and detail,
+  # A forced error, looked for in the app's GlitchTip project. The async rows: status and detail,
   # added in this order once both are known.
-  local before="" after="" err_state=wait err_row=""
+  local run event err_state=wait err_row=""
+  run="$(date +%s)-$$"
   if [[ "$errors" != on ]]; then
     err_row="fail${ANFS_US}error reporting is off in the app: no error_dsn (cnfs services)"
-  elif ! before="$(_smoke_glitchtip_count)"; then
-    err_row="fail${ANFS_US}GlitchTip did not answer (pcm exec glitchtip; cnfs services)"
-  elif [[ "$before" == none ]]; then
-    err_row="fail${ANFS_US}no GlitchTip project partitia/$SMOKE_SLUG (cnfs services)"
-  elif ! _smoke_rails "$SMOKE_ERROR" "$(date +%s)-$$" >/dev/null 2>&1; then
+  elif ! _smoke_glitchtip; then
+    err_row="fail${ANFS_US}$SMOKE_WHY"
+  elif [[ -n "$project" && "$project" != "$SMOKE_GT_ID" ]]; then
+    err_row="fail${ANFS_US}the app's error_dsn is project $project, not GlitchTip partitia/$SMOKE_SLUG's $SMOKE_GT_ID (cnfs services)"
+  elif ! _smoke_rails "$SMOKE_ERROR" "$run" >/dev/null 2>&1; then
     err_row="fail${ANFS_US}bin/rails runner could not report the error"
   fi
   [[ -z "$err_row" ]] || err_state=done
@@ -4276,17 +4330,17 @@ cmd_smoke() {
   # A trace for the service: the app's spans from the requests above
   local trace="" trace_state=wait trace_row=""
   if [[ -z "$SMOKE_SERVICE" ]]; then
-    trace_state=done trace_row="fail${ANFS_US}no service.name (partitia:support:telemetry is not installed in the app)"
+    trace_row="fail${ANFS_US}no service.name (partitia:support:telemetry is not installed in the app)"
+  elif ! _smoke_tempo; then
+    trace_row="fail${ANFS_US}$SMOKE_WHY"
   fi
+  [[ -z "$trace_row" ]] || trace_state=done
 
   # Poll both until they land or time runs out
   local deadline=$(( $(date +%s) + timeout ))
   while [[ "$err_state" == wait || "$trace_state" == wait ]]; do
-    if [[ "$err_state" == wait ]]; then
-      after="$(_smoke_glitchtip_count || true)"
-      if [[ "$after" =~ ^[0-9]+$ && "$after" -gt "$before" ]]; then
-        err_state=done err_row="ok${ANFS_US}event in GlitchTip partitia/$SMOKE_SLUG ($before -> $after)"
-      fi
+    if [[ "$err_state" == wait ]] && event="$(_smoke_event "$run")"; then
+      err_state=done err_row="ok${ANFS_US}event $event in GlitchTip partitia/$SMOKE_SLUG"
     fi
     if [[ "$trace_state" == wait ]] && trace="$(_smoke_tempo_trace "$since")"; then
       trace_state=done trace_row="ok${ANFS_US}${trace%% *} (${trace#* }) for service.name $SMOKE_SERVICE"
@@ -4294,9 +4348,9 @@ cmd_smoke() {
     [[ "$err_state" == wait || "$trace_state" == wait ]] || break
     if [[ $(date +%s) -ge $deadline ]]; then
       [[ "$err_state" != wait ]] ||
-        err_row="fail${ANFS_US}no new event in GlitchTip partitia/$SMOKE_SLUG after ${timeout}s ($before before)"
+        err_row="fail${ANFS_US}the error is not in GlitchTip partitia/$SMOKE_SLUG after ${timeout}s"
       [[ "$trace_state" != wait ]] ||
-        trace_row="fail${ANFS_US}no trace for service.name $SMOKE_SERVICE in Tempo after ${timeout}s (pcm up telemetry)"
+        trace_row="fail${ANFS_US}no trace for service.name $SMOKE_SERVICE in Tempo after ${timeout}s"
       break
     fi
     sleep 2
