@@ -23,7 +23,7 @@ services:
     volumes:
       - ./config.yml.erb:/etc/gemstash/config.yml.erb:ro
       # Cached + private gems and the sqlite db. :U chowns to the image's uid 1000
-      - ${PCM_VOLUMES_HOME}/gemstash:/var/gemstash:U
+      - ${ANFS_PCM_VOLUMES_DIR}/gemstash:/var/gemstash:U
     healthcheck:
       # /health checks storage + db read/write; the slim image has no curl
       test: ["CMD", "ruby", "-rnet/http", "-e", "exit Net::HTTP.get_response(URI('http://localhost:9292/health')).is_a?(Net::HTTPSuccess)"]

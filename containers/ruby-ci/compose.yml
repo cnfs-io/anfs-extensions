@@ -26,4 +26,4 @@ services:
       - ${RUBY_CI_SIBLING}:/sibling:ro
       - ./ruby-ci:/usr/local/bin/ruby-ci:ro
       # Installed gems, kept between runs, one directory per Ruby
-      - ${PCM_VOLUMES_HOME}/ruby-ci/bundle-${RUBY_CI_TAG}:/usr/local/bundle
+      - ${ANFS_PCM_VOLUMES_DIR}/ruby-ci/bundle-${RUBY_CI_TAG}:/usr/local/bundle
