@@ -3230,7 +3230,7 @@ _release_push() {
   local out="$1" host="$2" g o
   RELEASE_PUSHED=0 RELEASE_SKIPPED=0
   for g in "$out"/*.gem; do
-    if o="$(env -u RUBYLIB -u RUBYOPT -u BUNDLE_GEMFILE gem push "$g" --host "$host" \
+    if o="$(anfs_run_masked GEM_HOST_API_KEY -- env -u RUBYLIB -u RUBYOPT -u BUNDLE_GEMFILE gem push "$g" --host "$host" \
       ${RELEASE_KEY_ARGS[@]+"${RELEASE_KEY_ARGS[@]}"} 2>&1 < /dev/null)"; then
       RELEASE_PUSHED=$((RELEASE_PUSHED + 1))
       anfs_item "${g##*/}" pushed >&2
@@ -3452,9 +3452,13 @@ _gems_key_put() {
         File.write(f, YAML.dump(h))
         File.chmod(0o600, f)' "$HOME/.gem/credentials" "$GEMS_KEY_NAME" ;;
     fnox)
+      # Masked: what fnox says of a value it was given may quote it
+      local CNFS_GEMSTASH_KEY
       local -a p=()
       [[ -z "$CNFS_FNOX_PROVIDER" ]] || p=(-p "$CNFS_FNOX_PROVIDER")
-      fnox set --global ${p[@]+"${p[@]}"} "$GEMS_FNOX_VAR" >&2 ;;
+      CNFS_GEMSTASH_KEY="$(cat)"
+      printf '%s' "$CNFS_GEMSTASH_KEY" |
+        anfs_run_masked CNFS_GEMSTASH_KEY -- fnox set --global ${p[@]+"${p[@]}"} "$GEMS_FNOX_VAR" >&2 ;;
   esac
 }
 
@@ -3855,7 +3859,7 @@ _secret_put() {
       # The bare name: fnox writes the app's fnox.toml and still reads the providers its
       # parents' define (a path would load that file alone)
       [[ -f "$SVC_APP/fnox.toml" ]] || : > "$SVC_APP/fnox.toml"
-      (cd "$SVC_APP" && printf '%s' "$value" | fnox -c fnox.toml set "${p[@]}" "$var" >&2) || return 1
+      (cd "$SVC_APP" && printf '%s' "$value" | anfs_run_masked value -- fnox -c fnox.toml set "${p[@]}" "$var" >&2) || return 1
       echo "$var (fnox.toml)"
       ;;
   esac

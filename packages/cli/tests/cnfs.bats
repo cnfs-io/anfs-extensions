@@ -3247,3 +3247,43 @@ EOF2
   [[ "$output" == *"GlitchTip did not answer"* ]]
   [[ "$stderr" == *"anfs rpc pcm.container.exec: timed out after 60s"* ]]
 }
+
+# --- secrets: what fnox set and gem push say is masked --------------------------------------------
+
+@test "a secret fnox set or gem push repeats is masked, on success and on failure" {
+  services_app
+  stub fnox <<'EOF'
+case "$*" in
+  get*) echo s3cr3tk3y0123456789 ;;
+  *) v=$(cat); echo "stored $v"; echo "hint: fnox set $v" >&2; exit "${FNOX_RC:-0}" ;;
+esac
+EOF
+  CNFS_SECRETS_STORE=fnox run --separate-stderr "$CNFS" services
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"stored <value>"* && "$stderr" == *"hint: fnox set <value>"* ]]
+  [[ "$output$stderr" != *sekrit* ]]
+  FNOX_RC=3 CNFS_SECRETS_STORE=fnox run --separate-stderr "$CNFS" services
+  [ "$status" -eq 1 ]
+  [ "${lines[2]}" = "glitchtip"$'\t'"failed"$'\t'"error_dsn not stored (fnox)" ]
+  [[ "$output$stderr" != *sekrit* ]]
+  gems_stubs
+  FNOX_RC=3 CNFS_SECRETS_STORE=fnox run --separate-stderr "$CNFS" gems key
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"stored <CNFS_GEMSTASH_KEY>"* && "$stderr" == *"the push key was not stored (fnox)"* ]]
+  [[ "$output$stderr" != *s3cr3tk3y* ]]
+  release_repo
+  stub gem <<'EOF'
+case "$1" in
+  build) n="${2%.gemspec}"; touch "$n-$(cat ../VERSION).gem" ;;
+  push) echo "push with $GEM_HOST_API_KEY refused" >&2; exit 1 ;;
+esac
+EOF
+  # the real tail: cnfs shows the last lines of a failed push
+  rm "$BATS_TEST_TMPDIR/bin/tail"
+  mkdir -p "$XDG_CONFIG_HOME/fnox"
+  printf '[secrets]\nCNFS_GEMSTASH_KEY = 1\n' > "$XDG_CONFIG_HOME/fnox/config.toml"
+  CNFS_SECRETS_STORE=fnox run --separate-stderr "$CNFS" release 0.1.0
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"push with <GEM_HOST_API_KEY> refused"* && "$stderr" == *"gem push x-one-0.1.0.gem"*"failed"* ]]
+  [[ "$output$stderr" != *s3cr3tk3y* ]]
+}
