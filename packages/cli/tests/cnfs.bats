@@ -2486,16 +2486,18 @@ yml_check() {
   local y
   # What apps have today, and the new keys
   for y in '---\nservices: []\n' 'services: [authentik, telemetry]\nseeds: seeds/demo\n' 'services: authentik telemetry\n' \
-    '---\n# nothing yet\n' 'releasable: false\ndeploy: {}\n' \
-    'services: []\nreleasable: true\ndeploy:\n  demo: {with: kamal, host: demo.example.com}\n'; do
+    '---\n# nothing yet\n' 'deploy: {}\n' \
+    'services: []\ndeploy:\n  demo: {with: kamal, host: demo.example.com}\n'; do
     yml_check "$y"
     [[ "$output" == "shop"$'\t'"ok"$'\t'"cnfs.yml"* ]] || { echo "$y: $output"; return 1; }
   done
-  yml_check 'releaseable: true\n'
+  yml_check 'deployy: {}\n'
   [ "$status" -eq 1 ]
-  [[ "$output" == *"fail"$'\t'"cnfs.yml"$'\t'*"has no key releaseable (it takes "*"releasable"* ]]
-  yml_check 'releasable: "yes"\n'
-  [[ "$output" == *"releasable: is a string: it takes true or false"* ]]
+  [[ "$output" == *"fail"$'\t'"cnfs.yml"$'\t'*"has no key deployy (it takes "*"deploy"* ]]
+  # Releasable is what promote -n finds, never a key
+  yml_check 'releasable: true\n'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"has no key releasable"* ]]
   yml_check 'deploy:\n  demo: {with: kamal}\n'
   [ "$status" -eq 1 ]
   [[ "$output" == *"deploy.demo.host: is required"* ]]
@@ -2582,7 +2584,7 @@ EOF2
 ready_app() {
   mkdir -p "$HOME/tb/shop/"{config,cnfs,bin,test/models} "$HOME/showcase"
   touch "$HOME/tb/shop/config/application.rb" "$HOME/tb/shop/test/models/thing_test.rb"
-  printf 'services: []\nreleasable: true\ndeploy:\n  demo: {with: kamal, host: demo.example.com}\n' > "$HOME/tb/shop/cnfs/cnfs.yml"
+  printf 'services: []\ndeploy:\n  demo: {with: kamal, host: demo.example.com}\n' > "$HOME/tb/shop/cnfs/cnfs.yml"
   printf 'development:\n  adapter: sqlite3\n  database: storage/development.sqlite3\n' > "$HOME/tb/shop/config/database.yml"
   printf 'source "https://rubygems.org"\ngem "rails"\n' > "$HOME/tb/shop/Gemfile"
   printf 'GEM\n  remote: https://rubygems.org/\n  specs:\n    rails (8.1.4)\n' > "$HOME/tb/shop/Gemfile.lock"
@@ -2619,10 +2621,10 @@ commit_in() { git -C "$HOME/$1" add -A -f && git -C "$HOME/$1" commit -qm x; }
 gate_is() {
   run --separate-stderr "$CNFS" promote shop -n
   [[ $'\n'"$output" == *$'\n'"$1"$'\t'"$2"$'\t'*"$3"* ]] || { echo "want $1 $2 $3, got:"; echo "$output"; echo "$stderr"; return 1; }
-  if [[ "$2" != ok ]]; then [ "$status" -eq 1 ] && [[ "$stderr" == *"NOT READY: "* ]]; fi
+  if [[ "$2" != ok ]]; then [ "$status" -eq 1 ] && [[ "$stderr" == *"NOT RELEASABLE: "* ]]; fi
 }
 
-@test "promote -n: a ready app, every gate a row, exit 0; nothing written to the app or either repo" {
+@test "promote -n: a releasable app, every gate a row, exit 0; nothing written to the app or either repo" {
   ready_app
   local before after
   state() { local r; for r in tb showcase; do (cd "$HOME/$r" && find . -type f -exec cksum {} + | sort; git rev-parse HEAD); done; }
@@ -2631,9 +2633,9 @@ gate_is() {
   TMPDIR="$BATS_TEST_TMPDIR/tmp" run --separate-stderr "$CNFS" promote shop -n
   [ "$status" -eq 0 ]
   [ "$(cut -f 1,2 <<< "$output" | tr '\t\n' '  ')" = "manifest ok committed ok gems ok licence ok readme ok private ok secrets ok tests ok " ]
-  [[ "$output" == *"releasable; deploys to demo (kamal, demo.example.com)"* && "$output" == *"LICENSE, the showcase's"* ]]
+  [[ "$output" == *"deploys to demo (kamal, demo.example.com)"* && "$output" == *"LICENSE, the showcase's"* ]]
   [[ "$output" == *"bin/ci passed in "*", 12 tests"* && "$output" == *"rubygems.org (not contacted)"* ]]
-  [[ "$stderr" == *"shop  tb "*"  READY"* ]]
+  [[ "$stderr" == *"shop  tb "*"  RELEASABLE"* ]]
   after="$(state)"
   [ "$before" = "$after" ]
   [ ! -e "$HOME/showcase/shop" ]
@@ -2642,7 +2644,7 @@ gate_is() {
   [ "$(ruby -rjson -e 'puts JSON.parse($stdin.read).size' <<< "$output")" = 8 ]
   # The heading is above the table on a terminal
   _ANFS_TABLE=aligned run --separate-stderr "$CNFS" promote shop -n
-  [[ "${lines[0]}" == "shop  tb "*"READY" && "${lines[1]}" == "RULE "*"STATUS"*"DETAIL" ]]
+  [[ "${lines[0]}" == "shop  tb "*"  RELEASABLE" && "${lines[1]}" == "RULE "*"STATUS"*"DETAIL" ]]
 }
 
 @test "promote -n: an app already in the showcase, from there or from the testbed; one that is nowhere is said" {
@@ -2682,11 +2684,9 @@ gate_is() {
   gate_is committed fail "1 change not committed"
   [[ "$output" == *"manifest"$'\t'"ok"* ]]
   commit_in tb
-  gate_is manifest fail "cnfs.yml has no releasable:"
-  echo "releasable: false" > shop/cnfs/cnfs.yml; commit_in tb
-  gate_is manifest fail "releasable: false"
-  echo "releaseable: true" > shop/cnfs/cnfs.yml; commit_in tb
-  gate_is manifest fail "has no key releaseable"
+  gate_is manifest ok "deploys to nothing"
+  echo "releasable: true" > shop/cnfs/cnfs.yml; commit_in tb
+  gate_is manifest fail "has no key releasable"
   git rm -qf shop/cnfs/cnfs.yml; git commit -qm x
   gate_is manifest fail "no cnfs/cnfs.yml"
 }

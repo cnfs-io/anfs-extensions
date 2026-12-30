@@ -3,7 +3,6 @@
 #
 #   ---
 #   services: [authentik, telemetry, glitchtip]
-#   releasable: true
 #   deploy:
 #     demo: {with: kamal, host: demo.example.com}
 #
@@ -28,10 +27,6 @@ properties:
     description: The app's seed set, a directory (relative to this file); left out, cnfs/seeds.
     type: string
     minLength: 1
-  releasable:
-    title: Releasable
-    description: Whether the app may be promoted and released; left out, false.
-    type: boolean
   deploy:
     title: Deploy
     description: Where a released version may be deployed, by target name; left out, nowhere.

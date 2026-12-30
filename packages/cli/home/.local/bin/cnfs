@@ -91,7 +91,7 @@ cli_cmd new "Create a Rails app from a recipe, in CNFS_APPS_HOME
 rails new with the templates in ~/.config/rails, answered by the recipe: <recipe>.yml from the
 first of CNFS_RECIPES_PATH's dirs, CNFS_APPS_HOME and ~/.config/rails/recipes (the shipped
 single and multi: the partitia engines, wired) that has it. What cnfs reads of the app
-afterwards is in the app's cnfs/: recipe.yml (its own copy), cnfs.yml (services:, seeds:, releasable:, deploy:) and
+afterwards is in the app's cnfs/: recipe.yml (its own copy), cnfs.yml (services:, seeds:, deploy:) and
 seeds/. In CNFS_APPS_HOME, a <name>.sh there runs instead of rails new. With one word, it is
 the app's name, and its recipe the <name>.yml there, if any. -f keeps the app's cnfs.yml. new engine <name> makes an engine of the family instead (cnfs engine new). Options cnfs does not know go on to rails new. Through the shell function
 you are left in the new app. Recipes: cnfs help recipes." \
@@ -259,17 +259,17 @@ cli_cmd promote "Copy a testbed app to the showcase repo
 
 Its committed files (git archive of HEAD: what was reviewed), its cnfs/ with them, into
 CNFS_SHOWCASE (default: ../showcase beside the repo), with .promoted recording the commit it came from. Nothing is committed there. -f
-replaces an app that is already there. -n copies nothing: it says whether the app is ready, a row
-each, for an app here or already in the showcase, as committed at HEAD: manifest (cnfs/cnfs.yml
-says releasable: true), committed, gems (from sources anyone can reach), licence, readme, private
+replaces an app that is already there. -n copies nothing: it says whether the app is releasable, a row
+each, for an app here or already in the showcase, as committed at HEAD: manifest (cnfs/cnfs.yml,
+its keys), committed, gems (from sources anyone can reach), licence, readme, private
 (no home path or tailnet name), secrets (gitleaks, the history too) and tests (bin/ci in a
 temporary copy, at least one test). RULE STATUS DETAIL: ok, fail or not run; exit 1 unless every
-one is ok." \
+one is ok. Releasable is what the checks find, never set by hand; whether to release it is yours." \
   --opt "-f --force: Replace the showcase's copy" \
-  --opt "-n --dry-run: Say whether the app is ready; copy nothing" \
+  --opt "-n --dry-run: Say whether the app is releasable; copy nothing" \
   --arg "app: An app of the repo you are in (-n: or of the showcase)" \
   --table "RULE:rule STATUS:status DETAIL:detail" \
-  --example "cnfs promote chat -n  # is it ready?" \
+  --example "cnfs promote chat -n  # is it releasable?" \
   --example "cnfs promote chat" \
   --example "CNFS_SHOWCASE=~/tmp/showcase cnfs promote chat"
 cli_cmd list "Engines, apps and recipes, by layer: partitia, appwork, apps
@@ -550,8 +550,8 @@ The app then has a cnfs/ of its own, all that cnfs reads of it:
   recipe.yml   its copy of the recipe (recipe: the one it came from);
                cnfs regen and cnfs template apply read it
   cnfs.yml     what cnfs knows of the app: services: and seeds: (how it is
-               run), releasable: true (it may be promoted; absent: no),
-               deploy: (target name to {with: kamal, host: <public name>}).
+               run), deploy: (target name to
+               {with: kamal, host: <public name>}).
                An unknown key is an error (cnfs check, cnfs promote -n)
   seeds/       the recipe's seeds file, or a seed set (seed.yml)
   keep         what cnfs regen puts back, one path a line
@@ -1425,7 +1425,7 @@ cmd_regen() {
   [[ $failed -eq 0 ]] || exit 1
 }
 
-# --- promote -n: is the app ready? (cnfs-oodv) --------------------------------------------------
+# --- promote -n: is the app releasable? (cnfs-oodv) ---------------------------------------------
 #
 # Every gate reads the app at HEAD, from a copy in a temporary directory: what an outsider would
 # get. Nothing is written to the app or to either repository (git status without its index
@@ -1500,7 +1500,7 @@ _promote_copy() {
   git -C "$PROMOTE_ROOT" archive --format=tar HEAD -- "$PROMOTE_APP" "${PROMOTE_EXCLUDE[@]}" | tar -x -C "$1"
 }
 
-# A gate's row: RULE STATUS DETAIL; what is not ok makes the app not ready
+# A gate's row: RULE STATUS DETAIL; what is not ok makes the app not releasable
 _promote_row() {
   PROMOTE_ROWS+="$(anfs_row "$1" "$2" "${3//$'\n'/ }")"$'\n'
   case "$2" in
@@ -1512,20 +1512,15 @@ _promote_row() {
 
 _promote_manifest() {
   local yml="$1/cnfs/cnfs.yml" rc=0 targets
-  if [[ ! -f "$yml" ]]; then _promote_row manifest fail "no cnfs/cnfs.yml, so no releasable: true"; return 0; fi
+  if [[ ! -f "$yml" ]]; then _promote_row manifest fail "no cnfs/cnfs.yml"; return 0; fi
   _manifest_check "$yml" || rc=$?
   case $rc in
     0) ;;
     1) _promote_row manifest fail "$REPLY"; return 0 ;;
     *) _promote_row manifest "not run" "$REPLY"; return 0 ;;
   esac
-  case "$(yq -r '.releasable' "$yml")" in
-    true) ;;
-    false) _promote_row manifest fail "cnfs.yml says releasable: false"; return 0 ;;
-    *) _promote_row manifest fail "cnfs.yml has no releasable:"; return 0 ;;
-  esac
   targets="$(yq -r '.deploy // {} | to_entries | map(.key + " (" + .value.with + ", " + .value.host + ")") | join(", ")' "$yml")"
-  _promote_row manifest ok "releasable; deploys to ${targets:-nothing}"
+  _promote_row manifest ok "deploys to ${targets:-nothing}"
 }
 
 _promote_committed() {
@@ -1885,7 +1880,7 @@ _promote_clean_env() {
   export PATH="$1:$PATH"
 }
 
-# The readiness table of app $1; exit 1 when it is not ready
+# The table of app $1: releasable when every gate is ok, never said by the app; else exit 1
 _promote_ready() {
   local app="$1" src log line verdict out form="${_ANFS_TABLE:-}"
   _promote_find "$app"
@@ -1927,9 +1922,9 @@ _promote_ready() {
   _promote_cleanup
   anfs_on_exit ''
 
-  verdict=READY
+  verdict=RELEASABLE
   if (( PROMOTE_FAILED + PROMOTE_NOTRUN > 0 )); then
-    verdict="NOT READY: "
+    verdict="NOT RELEASABLE: "
     (( PROMOTE_FAILED == 0 )) || verdict+="$PROMOTE_FAILED fail"
     (( PROMOTE_NOTRUN == 0 )) || verdict+="$( (( PROMOTE_FAILED == 0 )) || echo ", ")$PROMOTE_NOTRUN not run"
   fi
@@ -1939,7 +1934,7 @@ _promote_ready() {
   if [[ "$form" == aligned ]]; then printf '%s\n\n' "$line"; elif ! anfs_quiet; then printf '%s\n' "$line" >&2; fi
   # A detail says what to fix: whole, on any width
   printf '%s' "$PROMOTE_ROWS" | _ANFS_TABLE_WIDTH=0 anfs_table
-  [[ "$verdict" == READY ]] || exit 1
+  [[ "$verdict" == RELEASABLE ]] || exit 1
 }
 
 cmd_promote() {
