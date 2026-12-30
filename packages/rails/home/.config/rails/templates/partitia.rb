@@ -21,8 +21,8 @@
 # `source "<CNFS_GEMS_URL>/private"` block, the lockfile free of local paths), with
 # CNFS_GEM_SOURCE=git from their release tags in their public repositories (a lockfile anyone can
 # bundle), or with CNFS_GEM_SOURCE=local from gem-local's checkouts ($RUBY_LOCAL_GEMS_HOME,
-# `gem-local list`), then bundled; the installers run in that order,
-# then db:prepare, then (with tenanted) db:seed provisions the platform database and the demo
+# `gem-local list`), with the unreleased gems an engine needs (partitia-anfs's anfs-sdk and
+# anfs-model), then bundled; the installers run in that order, then db:prepare, then (with tenanted) db:seed provisions the platform database and the demo
 # tenants. The app keeps its recipe in cnfs/recipe.yml, so
 # `cnfs template apply partitia` in it does the same again; the installers are idempotent, so a
 # second run changes nothing. With iam and signin it adds /me, the page a sign-in is checked on
@@ -46,6 +46,7 @@ end
 require Pathname.new(ENV.fetch("XDG_CONFIG_HOME", "#{Dir.home}/.config")).join("rails/catalog").to_s
 
 set_template(__FILE__, self)
+tpl.accepts(:engines, :telemetry, :tenancy, :tenants, :layout, :seeds)
 
 # telemetry (partitia-telemetry) is partitia-support's now (support D7): a recipe or an app's
 # cnfs/recipe.yml that still names it asks for support, whose telemetry installer runs anyway
@@ -58,7 +59,12 @@ end
 
 # Telemetry (partitia:support:telemetry: the OTel SDK, the OTLP exporter, the instrumentation and
 # Sentry/GlitchTip) is installed with support unless the recipe says `telemetry: false`
-def partitia_telemetry? = tpl.config[:telemetry] != false && partitia_has?("support")
+def partitia_telemetry? = partitia_telemetry_wanted && partitia_has?("support")
+
+def partitia_telemetry_wanted
+  @partitia_telemetry_wanted = tpl.config[:telemetry] != false unless defined?(@partitia_telemetry_wanted)
+  @partitia_telemetry_wanted
+end
 
 # single or multi when the recipe says; else the catalog infers it (multi with tenanted)
 def partitia_tenancy
@@ -139,11 +145,21 @@ def partitia_git_release(engine)
   raise Thor::Error, "partitia: #{engine.name}'s gemspec names no https repository (source_code_uri): CNFS_GEM_SOURCE=git cannot fetch it" unless engine.repository
 
   if engine.unreleased.any?
-    raise Thor::Error, "partitia: #{engine.name} needs unreleased gems (#{engine.unreleased.join(', ')}): " \
+    raise Thor::Error, "partitia: #{engine.name} needs unreleased gems (#{engine.unreleased.map { |d| "#{d.name} #{d.requirement}" }.join(', ')}): " \
                        "CNFS_GEM_SOURCE=git takes releases only; use CNFS_GEM_SOURCE=local, or leave #{engine.name} out"
   end
 
   [engine.repository, "v#{engine.version}"]
+end
+
+# With gem-local's checkouts, the unreleased gems the engines need, linked there too (partitia-anfs's
+# anfs-sdk and anfs-model); one not linked stops the template before anything is written
+def partitia_unreleased_gems
+  return [] unless partitia_gem_source == "local"
+
+  CnfsCatalog.unreleased_gems(partitia_resolution.engines, partitia_gems_home)
+rescue CnfsCatalog::Error => e
+  raise Thor::Error, "partitia: #{e.message}"
 end
 
 # What goes into the Gemfile for engines: a comment, then a block per source
@@ -178,7 +194,7 @@ def partitia_gem_blocks(engines)
 end
 
 def partitia_add_gems
-  engines = partitia_resolution.engines
+  engines = partitia_resolution.engines + partitia_unreleased_gems
   missing = engines.reject { |e| partitia_gem_in_gemfile?(e.name) }
   return say_status(:identical, "Gemfile (#{engines.join(', ')})", :blue) if missing.empty?
 
@@ -209,7 +225,7 @@ def partitia_recipe_dump
   section["tenancy"] = partitia_tenancy if partitia_tenancy
   section["tenants"] = partitia_tenants unless partitia_tenants.empty?
   section["layout"] = partitia_layout_kind if tpl.config[:layout]
-  section["telemetry"] = false if tpl.config[:telemetry] == false
+  section["telemetry"] = false unless partitia_telemetry_wanted
   YAML.dump("templates" => { "partitia" => section })
 end
 
@@ -853,6 +869,7 @@ partitia_tenancy
 partitia_tenants
 partitia_layout_kind
 partitia_seeds
+partitia_telemetry_wanted
 
 if partitia_engines.empty?
   say "partitia: the recipe selects no engines (templates.partitia.engines)", :yellow

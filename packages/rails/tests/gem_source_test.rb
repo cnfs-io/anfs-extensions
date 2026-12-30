@@ -29,7 +29,7 @@ class GemSourceTest < Minitest::Test
     def self.exit_on_failure? = true
 
     no_commands do
-      def tpl = @tpl ||= Struct.new(:config).new({ engines: engines })
+      def tpl = @tpl ||= Struct.new(:config) { def accepts(*) = nil }.new({ engines: engines })
       def set_template(*) = tpl
       def app? = true
       def recipe_file = nil
@@ -121,8 +121,26 @@ class GemSourceTest < Minitest::Test
     error = assert_raises(Thor::Error) { apply("git", %w[support anfs]) }
     assert_match(/partitia-anfs needs unreleased gems \(anfs-sdk ~> 0\.52\.0\.dev\)/, error.message)
     assert_equal %(source "https://rubygems.org"\n), File.read(gemfile)
-    # Working on the gems themselves is what local is for
-    assert_includes apply("local", %w[support anfs]), %(gem "partitia-anfs", path:)
+  end
+
+  # Working on the gems themselves is what local is for: what an engine needs unreleased, and what
+  # that needs in turn, is linked too
+  def test_local_takes_the_unreleased_gems_an_engine_needs_from_their_links
+    engine!("partitia-anfs", "0.2.0", "#{PARTITIA}/tree/main/anfs", {}, { "rails" => "~> 8.1", "anfs-model" => "~> 0.52.0.dev" })
+    engine!("anfs-model", "0.52.0.dev", "", {}, { "globalid" => ">= 1.2", "anfs-sdk" => "0.52.0.dev" })
+    engine!("anfs-sdk", "0.52.0.dev", "")
+    text = apply("local", %w[support anfs])
+    assert_equal %w[anfs-model anfs-sdk partitia-anfs partitia-support], bundled.keys.sort
+    %w[anfs-model anfs-sdk].each { |name| assert_equal File.join(@gems, name), bundled[name].source.path.to_s }
+    assert_equal text, apply("local", %w[support anfs])
+    refute_includes apply("local", %w[support]), "globalid"
+  end
+
+  def test_local_says_which_unreleased_gem_is_not_linked
+    engine!("partitia-anfs", "0.2.0", "#{PARTITIA}/tree/main/anfs", {}, { "anfs-sdk" => "~> 0.52.0.dev" })
+    error = assert_raises(Thor::Error) { apply("local", %w[support anfs]) }
+    assert_match(/partitia-anfs needs anfs-sdk \(~> 0\.52\.0\.dev\), which is not released and not linked: gem-local source create/, error.message)
+    assert_equal %(source "https://rubygems.org"\n), File.read(gemfile)
   end
 
   def test_a_second_apply_changes_nothing_and_an_added_engine_joins_its_repository

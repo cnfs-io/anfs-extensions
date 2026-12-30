@@ -18,8 +18,27 @@ class Config
   def strict? = config[:strict] || false
 end
 
-# Other top-level keys (an app's `recipe:`) are for cnfs, not the templates
+# What a recipe has at its top: config and templates are the templates'; recipe (the one the app's
+# copy came from) and services (cnfs new puts them in cnfs/cnfs.yml) are cnfs's
+RECIPE_KEYS = %i[config templates recipe services].freeze
+
 def config_x = @config_x ||= Config.new(**config_values.slice(:config, :templates))
+
+# A key nothing reads (telemetry: at the top, a template that is not there) is an error, not an
+# answer lost without a word. A template says which of its own it reads: Template#accepts
+def check_config
+  values = config_values
+  unknown_keys("the recipe", values.keys - RECIPE_KEYS, RECIPE_KEYS, "; a template's own go under templates.<template>")
+  unknown_keys("the recipe's config", (values[:config] || {}).keys - %i[strict], %i[strict])
+  unknown_keys("the recipe's templates", (values[:templates] || {}).keys - templates_map.keys, templates_map.keys)
+end
+
+def unknown_keys(what, unknown, known, more = "")
+  return if unknown.empty?
+
+  raise Thor::Error, "#{what}: nothing reads #{unknown.join(', ')} (there are: #{known.join(', ')}#{more}); " \
+                     "read from #{template_config_files.join(', ')}"
+end
 
 def config_values
   @config_values||= template_config_files.each_with_object({}) do |file, hash|
@@ -66,6 +85,11 @@ class Template
     @current_groups = [:default]
     @gems = {}
     @status = nil
+  end
+
+  # The keys the template reads under templates.<name>; any other in the recipe is an error
+  def accepts(*keys)
+    @generator.send(:unknown_keys, "the recipe's templates.#{name}", config.keys - keys, keys)
   end
 
   def plugin? = @generator.instance_variable_get("@generator_type").eql?("plugin")
@@ -273,5 +297,6 @@ def validate_context
     say "WARN: Cannot run template(s) against a plugin after initial create", :red
     exit(1)
   end
+  check_config
   config_x
 end

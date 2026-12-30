@@ -961,6 +961,14 @@ catalog_home() {
   [[ "$output" == *" 0 failures, 0 errors"* ]]
 }
 
+@test "what a recipe may say: its unit tests pass (recipe_test.rb)" {
+  ruby -e 'require "minitest"; require "thor"; require "active_support"' 2>/dev/null || skip "no ruby with minitest, thor and activesupport"
+  run ruby "$BATS_TEST_DIRNAME/../../rails/tests/recipe_test.rb"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *" 0 failures, 0 errors"* ]]
+}
+
 @test "new looks for recipes in CNFS_RECIPES_PATH first, then CNFS_APPS_HOME, then the shipped ones" {
   mkdir -p "$TEMPLATES/recipes" "$HOME/tb/recipes" "$HOME/more"
   echo shipped > "$TEMPLATES/recipes/single.yml"

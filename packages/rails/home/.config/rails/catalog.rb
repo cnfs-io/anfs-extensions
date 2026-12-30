@@ -68,8 +68,9 @@ module CnfsCatalog
       notes: meta["partitia.notes"].to_s.strip,
       installer: File.file?(generator) ? "#{prefix}:#{short}:install" : nil,
       repository: repository(meta["source_code_uri"]),
-      # The gems it needs at a version not released yet (anfs-sdk ~> 0.52.0.dev): checkouts only
-      unreleased: spec.runtime_dependencies.select(&:prerelease?).map { |d| "#{d.name} #{d.requirement}" }
+      # The gems it needs at a version not released yet (anfs-sdk ~> 0.52.0.dev), as
+      # Gem::Dependency: checkouts only
+      unreleased: spec.runtime_dependencies.select(&:prerelease?)
     )
   end
 
@@ -80,17 +81,37 @@ module CnfsCatalog
     uri if uri.match?(%r{\Ahttps://[^/@\s"#\\]+/[^\s"#\\]+\z})
   end
 
+  # The gem gem-local links as <home>/<name>, engine or not; nil when it is not linked
+  def linked(name, home = gems_home)
+    dir = File.join(home, name)
+    file = File.join(dir, "#{name}.gemspec")
+    spec = Gem::Specification.load(file) if File.file?(file)
+    engine(spec, File.realpath(dir)) if spec
+  end
+
   # Every linked engine of the families: <home>/<gem>/<gem>.gemspec
   def load(home = gems_home)
-    engines = Dir[File.join(home, "*", "*.gemspec")].sort.filter_map do |file|
-      dir = File.dirname(file)
-      name = File.basename(dir)
-      next unless File.basename(file, ".gemspec") == name && FAMILIES.include?(name.split("-", 2).first)
+    names = Dir[File.join(home, "*", "*.gemspec")].sort.map { |file| File.basename(File.dirname(file)) }.uniq
+    Catalog.new(names.select { |name| FAMILIES.include?(name.split("-", 2).first) }.filter_map { |name| linked(name, home) })
+  end
 
-      spec = Gem::Specification.load(file) or next
-      engine(spec, File.realpath(dir))
+  # The linked gems the engines need at a version not released yet, and those these need in turn,
+  # without the engines themselves: partitia-anfs's anfs-sdk and anfs-model. An app that takes the
+  # engines from gem-local's checkouts must take these from there too: no gem server has them
+  def unreleased_gems(engines, home = gems_home)
+    found = {}
+    queue = engines.dup
+    while (gem = queue.shift)
+      gem.unreleased.each do |dep|
+        next if found.key?(dep.name) || engines.any? { |e| e.name == dep.name }
+
+        found[dep.name] = linked(dep.name, home) or
+          raise Error, "#{gem.name} needs #{dep.name} (#{dep.requirement}), which is not released and not linked: " \
+                       "gem-local source create <the repo #{dep.name} is in>, then gem-local build"
+        queue << found[dep.name]
+      end
     end
-    Catalog.new(engines)
+    found.values
   end
 
   class Catalog

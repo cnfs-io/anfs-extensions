@@ -556,6 +556,9 @@ The app then has a cnfs/ of its own, all that cnfs reads of it:
   seeds/       the recipe's seeds file, or a seed set (seed.yml)
   keep         what cnfs regen puts back, one path a line
 
+A template's answers go under templates.<template> (telemetry: false under
+templates.partitia); a key nothing reads is an error.
+
 A recipe names engines; the engine catalog (~/.config/rails/catalog.rb,
 over the engines' gemspec metadata) resolves the rest: what each one
 requires and the order they install in. cnfs engine list shows it.

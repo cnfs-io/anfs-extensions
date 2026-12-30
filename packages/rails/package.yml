@@ -1,4 +1,4 @@
-version: 0.7.0
+version: 0.8.0
 description: "Rails, its gems and the templates rails new and cnfs use (~/.config/rails)"
 author: rjayroach
 categories: [pde]

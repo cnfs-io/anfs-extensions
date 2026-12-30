@@ -7,6 +7,7 @@ unless defined?(config_x)
 end
 
 set_template(__FILE__, self)
+tpl.accepts(:gems)
 
 tpl.gem("flipper", install: :skip)
 tpl.gem("lockbox", install: :skip)
