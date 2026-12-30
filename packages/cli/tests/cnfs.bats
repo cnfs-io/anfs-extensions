@@ -6,6 +6,8 @@
 
 bats_require_minimum_version 1.5.0
 unset ANFS_JOB _ANFS_JOB_SAID  # a person's ANFS_JOB never reaches a test (lib/anfs/job.sh)
+# Events go to the temp HOME's log: never a run's spool, never a space of this machine's
+unset ANFS_EVENT_SPOOL_DIR ANFS_SPACE ANFS_STATE_HOME ANFS_EVENT_LOG
 
 setup() {
   CNFS="$BATS_TEST_DIRNAME/../home/.local/bin/cnfs"
@@ -3205,6 +3207,44 @@ EOF2
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"no push key in local: cnfs gems key first"* ]]
   [ "$(cat VERSION)" = 0.1.1 ]
+}
+
+# The package as installed in the cnfs source, so its events are cnfs's (events.sh's THE NAMESPACE)
+installed_cnfs() {
+  local src="$XDG_DATA_HOME/anfs/sources/cnfs/extensions/packages"
+  mkdir -p "$src" "$HOME/.local/bin" "$XDG_STATE_HOME/anfs"
+  cp -R "$BATS_TEST_DIRNAME/.." "$src/cli"
+  ln -s "$src/cli/home/.local/bin/cnfs" "$HOME/.local/bin/cnfs"
+  printf 'O\tcnfs\n' > "$XDG_STATE_HOME/anfs/sources.view"
+  CNFS="$HOME/.local/bin/cnfs"
+}
+
+events() { cat "$XDG_STATE_HOME"/anfs/events/*/*.jsonl 2>/dev/null || true; }
+
+@test "release logs one event, cnfs.release.made, when it is done; none for -n, a failure or a version already released" {
+  release_repo
+  installed_cnfs
+  run --separate-stderr "$CNFS" release --patch -n
+  [ "$status" -eq 0 ]
+  FAIL_GEM=two run --separate-stderr "$CNFS" release --patch
+  [ "$status" -eq 1 ]
+  PUSH_FAILS=1 run --separate-stderr "$CNFS" release --patch
+  [ "$status" -eq 1 ]
+  [ -z "$(events)" ]
+  run --separate-stderr "$CNFS" release 0.1.1 --to https://me:s3cret@gems.example.com/private
+  [ "$status" -eq 0 ]
+  [[ "$stderr" != *"not recorded"* ]]
+  run --separate-stderr "$CNFS" release 0.1.1
+  [ "$status" -eq 1 ]
+  [ "$(events | wc -l)" -eq 1 ]
+  events | grep -qF '"type":"io.cnfs.release.made","subject":"repo/0.1.1"'
+  # The release that failed pushing had moved VERSION: this one starts from it, no from
+  [[ "$(events)" == *"\"data\":{\"repo\":\"repo\",\"version\":\"0.1.1\",\"tag\":\"v0.1.1\",\"commit\":\"$(git rev-parse --short HEAD)\",\"gems\":\"x-one,x-two\"}}" ]]
+  [[ "$(events)" != *s3cret* && "$(events)" != *"$HOME"* && "$(events)" != *example.com* ]]
+  run --separate-stderr "$CNFS" release --minor
+  [ "$status" -eq 0 ]
+  [ "$(events | wc -l)" -eq 2 ]
+  events | grep -qF '"version":"0.2.0","from":"0.1.1","tag":"v0.2.0"'
 }
 
 # --- anfs rpc: how cnfs asks pcm (cnfs-2r0u) ----------------------------------------------------

@@ -43,6 +43,8 @@ source "$_ANFS_LIB_DIR/log.sh"
 source "$_ANFS_LIB_DIR/cli.sh"
 # shellcheck source=/dev/null
 source "$_ANFS_LIB_DIR/table.sh"
+# shellcheck source=/dev/null
+source "$_ANFS_LIB_DIR/events.sh"
 # The config group (lib/anfs/config.sh), when core has it
 # shellcheck source=/dev/null
 if [[ -f "$_ANFS_LIB_DIR/config.sh" ]]; then source "$_ANFS_LIB_DIR/config.sh"; fi
@@ -411,7 +413,8 @@ version.rb and lockfiles; CHANGELOG.md's Unreleased under it; a commit of those 
 each gem built from that commit (a git worktree: uncommitted work never ships) and pushed
 to CNFS_GEMS_URL/private (started when down; cnfs gems key's key) or --to; the tag vX.Y.Z
 last, local only (nothing is git pushed). A gem the server has is skipped, so a release
-that failed pushing runs again. --dry-run: the checks and a build, nothing written." \
+that failed pushing runs again. A release made is an event, cnfs.release.made (anfs event ls).
+--dry-run: the checks and a build, nothing written." \
   --opt "--patch: The next patch version (0.1.0 to 0.1.1)" \
   --opt "--minor: The next minor version (0.1.3 to 0.2.0)" \
   --opt "--major: The next major version (0.4.1 to 1.0.0)" \
@@ -3245,6 +3248,18 @@ _release_push() {
   done
 }
 
+# io.cnfs.release.made (docs: anfs's events.md; anfs-io/events' REGISTRY.md): the release of repo $1
+# from version $2 (left out when it is the first of it) to $3 at commit $4. Where it was pushed is
+# left out: a --to may be a private address
+_release_event() {
+  local d s gems="" from=()
+  for d in "${RELEASE_GEMS[@]}"; do
+    for s in "$d"/*.gemspec; do s="${s##*/}"; gems+="${gems:+,}${s%.gemspec}"; done
+  done
+  [[ "$2" == "$3" ]] || from=(from="$2")
+  anfs_event_log release.made "$1/$3" repo="$1" version="$3" "${from[@]}" tag="v$3" commit="$4" gems="$gems"
+}
+
 # VERSION, each gem's version.rb, the gems' lockfiles (their siblings' PATH versions and = pins)
 # from $1 to $2; CHANGELOG.md's Unreleased under $2 (once). The paths it changed, one a line
 RELEASE_WRITE='
@@ -3381,6 +3396,7 @@ cmd_release() {
   git -C "$root" tag -a "v$new" -m "$repo v$new" "$sha" || anfs_fail 1 "git tag v$new failed"
   unset GEM_HOST_API_KEY
   anfs_info "$repo v$new: $RELEASE_PUSHED pushed, $RELEASE_SKIPPED already there, to $host; tagged v$new at $sha (local: git push --tags is yours)" >&2
+  _release_event "$repo" "$cur" "$new" "$sha"
   anfs_result version "$new" tag "v$new" commit "$sha" to "$host" pushed "$RELEASE_PUSHED" skipped "$RELEASE_SKIPPED"
 }
 
