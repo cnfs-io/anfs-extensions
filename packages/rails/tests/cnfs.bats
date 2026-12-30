@@ -5,7 +5,7 @@
 #   bats packages/rails/tests/cnfs.bats
 
 bats_require_minimum_version 1.5.0
-unset ANFS_WORK ANFS_WORK_SAID  # a person's ANFS_WORK never reaches a test (lib/anfs/work.sh)
+unset ANFS_JOB _ANFS_JOB_SAID  # a person's ANFS_JOB never reaches a test (lib/anfs/job.sh)
 
 setup() {
   CNFS="$BATS_TEST_DIRNAME/../home/.local/bin/cnfs"
@@ -14,7 +14,7 @@ setup() {
   # followed), else the old ~/.local/lib/anfs; linked into the temp HOME's old path
   local lib="${ANFS_TEST_LIB:-${ANFS_LIB:-}}" a
   if [[ -z "$lib" ]] && a=$(command -v anfs); then
-    while [[ ! -d "${a%/*/*}/lib/anfs" && -L "$a" ]]; do
+    while [[ ! -f "${a%/*/*}/lib/anfs/paths.sh" && -L "$a" ]]; do
       local l; l=$(readlink "$a"); case $l in /*) a=$l ;; *) a=${a%/*}/$l ;; esac
     done
     lib=${a%/*/*}/lib/anfs
@@ -28,10 +28,10 @@ setup() {
   XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
   XDG_STATE_HOME="$HOME/.local/state" XDG_CACHE_HOME="$HOME/.cache"
   unset CNFS_APPS_HOME CNFS_RECIPES_PATH CNFS_BIND CNFS_HOST CNFS_IP_DNS CNFS_PORT CNFS_CD_FILE ANFS_DEBUG ANFS_JSON
-  unset CNFS_GEMS_URL CNFS_GEMS_TIMEOUT CNFS_RELEASE_AUDIT RUBY_LOCAL_GEMS_HOME CNFS_SHOWCASE CNFS_RUBY CNFS_UP_TIMEOUT CNFS_SECRETS_STORE CNFS_FNOX_PROVIDER CNFS_SMOKE_TIMEOUT CNFS_LOGIN_USER CNFS_LOGIN_PASSWORD PCM_CONFIG_HOME PCM_CONTAINERS_HOME
-  unset CNFS_CONFIG_HOME CNFS_DATA_HOME CNFS_STATE_HOME CNFS_CACHE_HOME
+  unset CNFS_GEMS_URL CNFS_GEMS_TIMEOUT CNFS_RELEASE_AUDIT RUBY_LOCAL_GEMS_HOME CNFS_SHOWCASE CNFS_RUBY CNFS_UP_TIMEOUT CNFS_SECRETS_STORE CNFS_FNOX_PROVIDER CNFS_SMOKE_TIMEOUT CNFS_LOGIN_USER CNFS_LOGIN_PASSWORD ANFS_PCM_CONFIG_HOME
+  unset ANFS_CNFS_CONFIG_HOME ANFS_CNFS_DATA_HOME ANFS_CNFS_STATE_HOME ANFS_CNFS_CACHE_HOME
   export HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
-  export ANFS_LOG=off ANFS_TABLE=tsv
+  export ANFS_LOG=off _ANFS_TABLE=tsv
   # new's engines from gem-local's checkouts: no gem server to start (one test sets gemstash)
   export CNFS_GEM_SOURCE=local
   CALLS="$BATS_TEST_TMPDIR/calls"
@@ -61,6 +61,20 @@ stub() {
 engine() {
   mkdir -p "$HOME/eng/lib/eng" "$HOME/eng/test/dummy/config" "$HOME/eng/test/dummy/app/models"
   touch "$HOME/eng/test/dummy/config/application.rb"
+}
+
+@test "cnfs starts with the anfs on PATH, without ANFS_LIB" {
+  local lib; lib=$(cd "$HOME/.local/lib/anfs" && pwd -P)
+  rm "$HOME/.local/lib/anfs"
+  mkdir -p "$BATS_TEST_TMPDIR/prefix/bin" "$BATS_TEST_TMPDIR/prefix/lib"
+  ln -s "$lib" "$BATS_TEST_TMPDIR/prefix/lib/anfs"
+  printf '#!/bin/sh\n' > "$BATS_TEST_TMPDIR/prefix/bin/anfs"; chmod +x "$BATS_TEST_TMPDIR/prefix/bin/anfs"
+  # ~/.local/bin/anfs a link, ~/.local/lib/anfs the tools' libraries only: not core's
+  mkdir -p "$HOME/.local/bin" "$HOME/.local/lib/anfs/tools"
+  ln -s "$BATS_TEST_TMPDIR/prefix/bin/anfs" "$HOME/.local/bin/anfs"
+  run --separate-stderr env -u ANFS_LIB PATH="$HOME/.local/bin:$PATH" "$CNFS" --version
+  [ "$status" -eq 0 ]
+  [[ "$output" == "cnfs "* ]]
 }
 
 @test "help lists the commands, and an unknown one is a usage error" {
@@ -430,7 +444,7 @@ EOF2
   [ "${lines[2]}" = "multi"$'\t'"not created"$'\t'"apps"$'\t'"~/apps/multi.yml"$'\t'"-" ]
   [ "${lines[3]}" = "single"$'\t'"created"$'\t'"apps"$'\t'"~/apps/single.yml"$'\t'"~/apps/single" ]
   [ "${#lines[@]}" -eq 4 ]
-  run env -u ANFS_TABLE "$CNFS" list --json
+  run env -u _ANFS_TABLE "$CNFS" list --json
   [[ "$output" == '[{"name":"demo","status":"created","layer":"apps","recipe":null,'* ]]
   CNFS_APPS_HOME="$HOME/apps/notes" run "$CNFS" list
   [[ "$output" == *"no apps or recipes in ~/apps/notes"* ]]
@@ -450,7 +464,7 @@ EOF2
   [ "$output" = "multi"$'\t'"not created"$'\t'"apps"$'\t'"~/apps/multi.yml"$'\t'"-" ]
   run "$CNFS" list --bogus=x
   [ "$status" -eq 64 ]
-  ANFS_TABLE=aligned CLICOLOR_FORCE=1 run "$CNFS" list demo
+  _ANFS_TABLE=aligned CLICOLOR_FORCE=1 run "$CNFS" list demo
   [[ "$output" == *$'\e[32mcreated'* ]]
 }
 
@@ -610,7 +624,7 @@ EOF
   [ "${lines[1]}" = "two"$'\t'"passed"$'\t'"-"$'\t'"no offenses" ]
   [[ "$stderr" == *"Ruby 4.0.7: one two"* ]]
   [ "${#lines[@]}" -eq 2 ]
-  run --separate-stderr env -u ANFS_TABLE PCM_ROWS='one\tpassed\t-\tno offenses\n' "$CNFS" ci one --json
+  run --separate-stderr env -u _ANFS_TABLE PCM_ROWS='one\tpassed\t-\tno offenses\n' "$CNFS" ci one --json
   [ "$output" = '[{"gem":"one","status":"passed","specs":null,"lint":"no offenses"}]' ]
 }
 
@@ -852,7 +866,7 @@ catalog_home() {
   # install_after, installer and dir are --json's, and --columns'
   run "$CNFS" engine list partitia-tenanted --columns=engine,installer
   [ "$output" = "partitia-tenanted"$'\t'"partitia:tenanted:install" ]
-  run env -u ANFS_TABLE "$CNFS" engine ls --json
+  run env -u _ANFS_TABLE "$CNFS" engine ls --json
   [ "$status" -eq 0 ]
   ruby -rjson -e 'j = JSON.parse(ARGV[0]); s = j.find { |e| e["engine"] == "partitia-support" }
     exit 1 unless s["status"] == "ok" && s["provides"] == %w[config logging] && s["requires"] == [] && s["installer"].nil?' "$output"
@@ -966,7 +980,7 @@ EOF
   [ "${lines[2]}" = "glitchtip"$'\t'"provisioned"$'\t'"error_dsn in config/partitia_telemetry.local.yml" ]
   [ "${#lines[@]}" -eq 3 ]
   [[ "$output$stderr" != *sekrit* ]]
-  run env -u ANFS_TABLE "$CNFS" services --json
+  run env -u _ANFS_TABLE "$CNFS" services --json
   [[ "$output" == '[{"service":"authentik","status":"provisioned",'* ]]
   [[ "$output" != *sekrit* ]]
 }
@@ -1048,8 +1062,8 @@ EOF
   run "$CNFS" services
   [[ "$output" == *"telemetry"$'\t'"configured"$'\t'"GRAFANA_DASHBOARDS_DIR=/mine"* ]]
   [ "$(cat "$env")" = "GRAFANA_DASHBOARDS_DIR=/mine" ]
-  PCM_CONTAINERS_HOME="$HOME/pcmc" run "$CNFS" services
-  [ -f "$HOME/pcmc/telemetry/local.env" ]
+  ANFS_PCM_CONFIG_HOME="$HOME/pcmc" run "$CNFS" services
+  [ -f "$HOME/pcmc/containers/telemetry/local.env" ]
 }
 
 @test "services reports a signin config that disagrees with pcm, and exits 1" {
@@ -1309,7 +1323,7 @@ EOF2
   grep -q '^pcm exec telemetry http://tempo:3200/api/search?q=%7Bresource.service.name%3D%22shop%22%7D&' "$CALLS"
   # The count is taken before the error is reported
   [ "$(grep -m1 -nE '^(pcm exec glitchtip|bin/rails .* error)' "$CALLS" | cut -d: -f2)" = "pcm exec glitchtip" ]
-  run env -u ANFS_TABLE "$CNFS" smoke --url http://127.0.0.1:4100/ --json
+  run env -u _ANFS_TABLE "$CNFS" smoke --url http://127.0.0.1:4100/ --json
   [[ "$output" == '[{"check":"/up","status":"ok","detail":"200 from http://127.0.0.1:4100"},'* ]]
   CNFS_HOST=172.31.16.185 run --separate-stderr "$CNFS" smoke --timeout 0
   [ "${lines[0]}" = "/up"$'\t'"ok"$'\t'"200 from http://172-31-16-185.sslip.io:3000" ]
@@ -1605,9 +1619,9 @@ EOF2
   FINDINGS=1 run --separate-stderr "$CNFS" audit --summary
   [ "$status" -eq 1 ]
   [[ "$output" == "Total: 2 gems, 1 warning (1 ignored), 1 advisory; 1 failed, in "* ]]
-  FINDINGS=1 ANFS_TABLE= run --separate-stderr "$CNFS" audit --summary --json
+  FINDINGS=1 _ANFS_TABLE= run --separate-stderr "$CNFS" audit --summary --json
   [[ "$output" =~ ^\{\"gems\":2,\"failed\":1,\"warnings\":1,\"ignored\":1,\"advisories\":1,\"seconds\":[0-9]+\.[0-9]\}$ ]]
-  ANFS_TABLE= run --separate-stderr "$CNFS" audit --json
+  _ANFS_TABLE= run --separate-stderr "$CNFS" audit --json
   [[ "$output" == '[{"gem":"one","status":"passed","warnings":"0 warnings, 1 ignored","cves":"0 advisories","time":"'* ]]
 }
 
@@ -1702,12 +1716,12 @@ EOF2
   run --separate-stderr "$CNFS" -q test one
   [[ "$stderr" != *Total:* ]]
   # On a terminal (aligned): the header has TIME, the totals follow the table on stdout
-  ANFS_TABLE=aligned run --separate-stderr "$CNFS" test
+  _ANFS_TABLE=aligned run --separate-stderr "$CNFS" test
   [[ "${lines[0]}" == "GEM "*" STATUS "*" SPECS "*" LINT "*" TIME" ]]
   [[ "${lines[3]}" == "Total: 2 gems, 8 examples, 1 failure, 3 pending; 1 failed, in "* ]]
   [[ "$stderr" != *Total:* ]]
   # --json: one document, the rows' array (time added); the totals line on stderr
-  ANFS_TABLE= run --separate-stderr "$CNFS" test --json
+  _ANFS_TABLE= run --separate-stderr "$CNFS" test --json
   [ "${#lines[@]}" -eq 1 ]
   [[ "${lines[0]}" == '[{"gem":"one","status":"passed","specs":"3 runs, 6 assertions, 0 failures, 0 errors, 1 skips","lint":null,"time":"'* ]]
   [[ "$stderr" == *"Total: 2 gems, 8 examples, 1 failure, 3 pending; 1 failed, in "* ]]
@@ -1717,13 +1731,13 @@ EOF2
   [ "${#lines[@]}" -eq 1 ]
   [[ "$output" == "Total: 2 gems, 8 examples, 1 failure, 3 pending; 1 failed, in "* ]]
   [[ "$stderr" != *Total:* ]]
-  ANFS_TABLE= run --separate-stderr "$CNFS" test --summary --json
+  _ANFS_TABLE= run --separate-stderr "$CNFS" test --summary --json
   [ "${#lines[@]}" -eq 1 ]
   [[ "$output" =~ ^\{\"gems\":2,\"failed\":1,\"examples\":8,\"failures\":1,\"pending\":3,\"errors\":0,\"offenses\":null,\"seconds\":[0-9]+\.[0-9]\}$ ]]
-  ANFS_TABLE= run --separate-stderr "$CNFS" lint --summary --json
+  _ANFS_TABLE= run --separate-stderr "$CNFS" lint --summary --json
   [[ "$output" =~ \"examples\":null.*\"offenses\":4 ]]
   if command -v ruby >/dev/null 2>&1; then
-    ANFS_TABLE= "$CNFS" test --json 2>/dev/null | ruby -rjson -e 'exit JSON.parse(STDIN.read).is_a?(Array)'
+    _ANFS_TABLE= "$CNFS" test --json 2>/dev/null | ruby -rjson -e 'exit JSON.parse(STDIN.read).is_a?(Array)'
   fi
 }
 

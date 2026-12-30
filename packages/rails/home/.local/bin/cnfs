@@ -14,14 +14,14 @@ set -euo pipefail
 # else ~/.local/lib/anfs, where an older core installed it
 _anfs_lib=${ANFS_LIB:-}
 if [ -z "$_anfs_lib" ] && _anfs_lib=$(command -v anfs); then
-  while [ ! -d "${_anfs_lib%/*/*}/lib/anfs" ] && [ -L "$_anfs_lib" ]; do
+  while [ ! -f "${_anfs_lib%/*/*}/lib/anfs/paths.sh" ] && [ -L "$_anfs_lib" ]; do
     _anfs_l=$(readlink "$_anfs_lib"); case $_anfs_l in /*) _anfs_lib=$_anfs_l ;; *) _anfs_lib=${_anfs_lib%/*}/$_anfs_l ;; esac
   done
   _anfs_lib=${_anfs_lib%/*/*}/lib/anfs
 fi
 [ -f "${_anfs_lib:-}/paths.sh" ] || _anfs_lib=$HOME/.local/lib/anfs
-# A job's copy of this tool runs instead when ANFS_WORK names one (lib/anfs/work.sh)
-[ -z "${ANFS_WORK:-}" ] || [ ! -f "$_anfs_lib/work.sh" ] || . "$_anfs_lib/work.sh"
+# A job's copy of this tool runs instead when ANFS_JOB names one (lib/anfs/job.sh)
+[ -z "${ANFS_JOB:-}" ] || [ ! -f "$_anfs_lib/job.sh" ] || . "$_anfs_lib/job.sh"
 
 # Paths, messages, the log and the command line come from anfs
 if [[ ! -f "$_anfs_lib/paths.sh" ]]; then
@@ -33,22 +33,22 @@ fi
 source "$_anfs_lib/bash.sh"
 # shellcheck source=/dev/null
 source "$_anfs_lib/paths.sh"
-if [[ ! -f "$ANFS_LIB_DIR/table.sh" ]]; then
-  echo "cnfs: $ANFS_LIB_DIR is out of date; run: ppm install -f anfs/anfs" >&2
+if [[ ! -f "$_ANFS_LIB_DIR/table.sh" ]]; then
+  echo "cnfs: $_ANFS_LIB_DIR is out of date; run: ppm install -f anfs/anfs" >&2
   exit 69
 fi
 # shellcheck source=/dev/null
-source "$ANFS_LIB_DIR/log.sh"
+source "$_ANFS_LIB_DIR/log.sh"
 # shellcheck source=/dev/null
-source "$ANFS_LIB_DIR/cli.sh"
+source "$_ANFS_LIB_DIR/cli.sh"
 # shellcheck source=/dev/null
-source "$ANFS_LIB_DIR/table.sh"
+source "$_ANFS_LIB_DIR/table.sh"
 # The config group (lib/anfs/config.sh), when core has it
 # shellcheck source=/dev/null
-if [[ -f "$ANFS_LIB_DIR/config.sh" ]]; then source "$ANFS_LIB_DIR/config.sh"; fi
+if [[ -f "$_ANFS_LIB_DIR/config.sh" ]]; then source "$_ANFS_LIB_DIR/config.sh"; fi
 
 anfs_tool_paths cnfs
-: "${CNFS_APPS_HOME:=$CNFS_DATA_HOME/apps}"
+: "${CNFS_APPS_HOME:=$ANFS_CNFS_DATA_HOME/apps}"
 : "${CNFS_RECIPES_PATH:=}"
 : "${CNFS_BIND:=0.0.0.0}"
 : "${CNFS_HOST:=localhost}"
@@ -79,7 +79,7 @@ cli_package_version
 # The STATUS words of cnfs's lists, coloured on a terminal (table.sh): done is green, broken red,
 # a gap yellow, nothing to do dim
 # shellcheck disable=SC2034 # read by table.sh
-ANFS_TABLE_TONES="ok=32 created=32 passed=32 running=32 exited=2 provisioned=32 configured=32 not_created=2
+_ANFS_TABLE_TONES="ok=32 created=32 passed=32 running=32 exited=2 provisioned=32 configured=32 not_created=2
 deprovisioned=2 skip=2 warn=33 uncatalogued=33 unsupported=33 fail=31 failed=31 invalid=31
 mismatch=31 missing=31"
 
@@ -357,7 +357,7 @@ RUBY_VERSION, else CNFS_RUBY, through mise) and with gem-local's RUBYLIB unset, 
 decides what loads: GEM STATUS SPECS LINT, as ci (SPECS is Minitest's runs line for it).
 Patterns pick the repo's gems (its CI matrix, else every gem dir; in a repo of apps, as the
 testbed, its apps), else engines in the catalog (gem-local's links); none: the gem or app you
-are in, else all of them. Output in CNFS_STATE_HOME/test/<gem>.test.log; a failure names
+are in, else all of them. Output in ANFS_CNFS_STATE_HOME/test/<gem>.test.log; a failure names
 the failed tests. TIME is the gem's. After the table, the totals: gems,
 examples, failures, pending, RuboCop offenses, wall time (on stderr when piped or --json).
 --summary: the totals alone on stdout (--json: one object, no rows). Exit 1 if any fail." \
@@ -371,7 +371,7 @@ cli_cmd lint "Run gems' RuboCop here, on the working tree
 
 bin/rubocop (else bundle exec rubocop) in each gem's dir, as cnfs test runs the tests: the same
 Ruby, gems, table and totals (--summary: those alone). Output in
-CNFS_STATE_HOME/test/<gem>.rubocop.log. Exit 1 if any fail." \
+ANFS_CNFS_STATE_HOME/test/<gem>.rubocop.log. Exit 1 if any fail." \
   --opt "--summary: Only the totals, no table (with --json: an object)" \
   --table "GEM:gem STATUS:status SPECS:specs LINT:lint TIME:time" \
   --example "cnfs lint" \
@@ -385,7 +385,7 @@ with a note (brakeman -I writes it). bundler-audit on its Gemfile.lock, the advi
 updated once a run (--offline: as it is; .bundler-audit.yml ignores advisories). Gems are
 picked as cnfs test picks them. Both are cnfs's tools (ppm install cnfs/rails), not in the
 gems' bundles. GEM STATUS WARNINGS CVES TIME, then the totals (--summary, --json as cnfs
-test); each finding on stderr, the reports in CNFS_STATE_HOME/audit/. cnfs release runs it
+test); each finding on stderr, the reports in ANFS_CNFS_STATE_HOME/audit/. cnfs release runs it
 as CNFS_RELEASE_AUDIT says (off, warn, block). Exit 1 on a finding." \
   --opt "--offline: Do not update bundler-audit's advisory database" \
   --opt "--summary: Only the totals, no table (with --json: an object)" \
@@ -717,7 +717,7 @@ _need_rails() {
 _apps_home() {
   local home="$CNFS_APPS_HOME"
   if [[ ! -d "$home" ]]; then
-    [[ "$home" == "$CNFS_DATA_HOME/apps" ]] || die "CNFS_APPS_HOME is not a directory: $(anfs_display "$home")"
+    [[ "$home" == "$ANFS_CNFS_DATA_HOME/apps" ]] || die "CNFS_APPS_HOME is not a directory: $(anfs_display "$home")"
     mkdir -p "$home"
   fi
   (cd -P "$home" && pwd -P)
@@ -930,13 +930,13 @@ cmd_list() {
 }
 
 # --- up, down, ps, logs: servers cnfs started -----------------------------------------------------
-# Each server cnfs up starts is a record in CNFS_STATE_HOME/servers/<key> (KEY=value lines: dir,
+# Each server cnfs up starts is a record in ANFS_CNFS_STATE_HOME/servers/<key> (KEY=value lines: dir,
 # name, pid, pgid, port, log, started), its output <key>.log and rails's pid file <key>.pid beside
 # it. <key> is the app's name and a checksum of its dir, so two checkouts of one engine differ.
 
 _servers_dir() {
-  mkdir -p "$CNFS_STATE_HOME/servers"
-  echo "$CNFS_STATE_HOME/servers"
+  mkdir -p "$ANFS_CNFS_STATE_HOME/servers"
+  echo "$ANFS_CNFS_STATE_HOME/servers"
 }
 
 # An app dir's display name: an engine's dummy is the engine's
@@ -1264,8 +1264,8 @@ _apps_root() {
 _regen_app() {
   local root="$1" name="$2" stash line files rc=0 log
   local app="$root/$name"
-  log="$CNFS_STATE_HOME/regen/$name.log"
-  mkdir -p "$CNFS_STATE_HOME/regen"
+  log="$ANFS_CNFS_STATE_HOME/regen/$name.log"
+  mkdir -p "$ANFS_CNFS_STATE_HOME/regen"
   stash="$(mktemp -d)"
   mkdir "$stash/app" "$stash/recipe"
   cp -Rp "$app/cnfs" "$stash/app/cnfs"
@@ -2025,9 +2025,9 @@ _ci_workflow() {
 # A repo's committed work as a plain clone in the cache (a worktree's .git points outside it,
 # where the container cannot follow): prints the dir
 _ci_clone() {
-  local src="$1" name="$2" dest="$CNFS_CACHE_HOME/ci/$2"
+  local src="$1" name="$2" dest="$ANFS_CNFS_CACHE_HOME/ci/$2"
   rm -rf "$dest"
-  mkdir -p "$CNFS_CACHE_HOME/ci"
+  mkdir -p "$ANFS_CNFS_CACHE_HOME/ci"
   git clone -q "$src" "$dest" 2>/dev/null || die "cannot clone $(anfs_display "$src") for ci"
   echo "$dest"
 }
@@ -2234,14 +2234,14 @@ _duration() {
 _test_gem() {
   local dir="$1" specs="$2" lint="$3" gem="${1##*/}" log rc st=passed s="" l="" t0
   t0="$(_now_us)"
-  mkdir -p "$CNFS_STATE_HOME/test"
+  mkdir -p "$ANFS_CNFS_STATE_HOME/test"
   if $specs; then
     if _uses_rspec "$dir"; then
       st=failed s="RSpec: not supported"
       warn "$gem: RSpec is not supported (.rspec or spec/**/*_spec.rb); convert it to Minitest (partitia support D10)"
     elif [[ -d "$dir/test" ]]; then
       # Minitest: bin/rails test (an app's, or an engine's), else the Rakefile's test task
-      log="$CNFS_STATE_HOME/test/$gem.test.log"
+      log="$ANFS_CNFS_STATE_HOME/test/$gem.test.log"
       rc=0
       if [[ -x "$dir/bin/rails" ]]; then _in_bundle "$dir" bin/rails test > "$log" 2>&1 < /dev/null || rc=$?
       else _in_bundle "$dir" bundle exec rake test > "$log" 2>&1 < /dev/null || rc=$?
@@ -2257,7 +2257,7 @@ _test_gem() {
     fi
   fi
   if $lint; then
-    log="$CNFS_STATE_HOME/test/$gem.rubocop.log"
+    log="$ANFS_CNFS_STATE_HOME/test/$gem.rubocop.log"
     rc=0
     if [[ -x "$dir/bin/rubocop" ]]; then _in_bundle "$dir" bin/rubocop > "$log" 2>&1 < /dev/null || rc=$?
     else _in_bundle "$dir" bundle exec rubocop > "$log" 2>&1 < /dev/null || rc=$?
@@ -2284,7 +2284,7 @@ _count_of() {
 # (examples to errors null when specs did not run, offenses when lint did not)
 _test_totals() {
   local specs="$1" lint="$2" rows="$3" us="$4" only="${5:-false}" row gem st s l n=0 failed=0
-  local ex=0 fa=0 pe=0 er=0 of=0 line secs form="${ANFS_TABLE:-}"
+  local ex=0 fa=0 pe=0 er=0 of=0 line secs form="${_ANFS_TABLE:-}"
   local -a f
   # The table's form (anfs_table's choice): json, aligned (a terminal) or tsv
   if [[ -z "$form" ]]; then
@@ -2399,7 +2399,7 @@ _plural() { if [[ "$1" == 1 ]]; then echo "1 $2"; else echo "$1 $2s"; fi; }
 _audit_gem() {
   local dir="$1" gem="${1##*/}" st=passed w="-" c="-" t0 app="" d rc counts nw ni ne na
   t0="$(_now_us)"
-  local out="$CNFS_STATE_HOME/audit" brep="" arep=""
+  local out="$ANFS_CNFS_STATE_HOME/audit" brep="" arep=""
   mkdir -p "$out"
   local -a engine=() ignore=()
   if [[ -f "$dir/config/application.rb" ]]; then
@@ -2458,7 +2458,7 @@ _audit_gem() {
 # seconds})
 _audit_totals() {
   local rows="$1" us="$2" only="${3:-false}" row st w c n=0 failed=0 nw=0 ni=0 na=0 line secs
-  local form="${ANFS_TABLE:-}"
+  local form="${_ANFS_TABLE:-}"
   local -a f
   if [[ -z "$form" ]]; then
     if anfs_json_on; then form=json; elif [[ -t 1 ]]; then form=aligned; else form=tsv; fi
@@ -2585,7 +2585,7 @@ _release_build() {
   mkdir -p "$out"
   for dir in "${RELEASE_GEMS[@]}"; do
     for spec in "$RELEASE_WT/src/${dir##*/}"/*.gemspec; do
-      log="$CNFS_STATE_HOME/release/${spec##*/}.build.log"
+      log="$ANFS_CNFS_STATE_HOME/release/${spec##*/}.build.log"
       (cd "${spec%/*}" && env -u RUBYLIB -u RUBYOPT -u BUNDLE_GEMFILE CNFS_GEMS_PUSH_HOST="$host" \
         gem build "${spec##*/}" > "$log" 2>&1 < /dev/null && mv ./*.gem "$out/") ||
         { tail -n 5 "$log" >&2; anfs_fail 1 "gem build ${spec##*/} failed ($(anfs_display "$log"))"; }
@@ -2715,8 +2715,8 @@ cmd_release() {
              anfs_fail 1 "cnfs audit found something: no release (--audit=block)" ;;
   esac
 
-  out="$CNFS_STATE_HOME/release/$repo-$new"
-  mkdir -p "$CNFS_STATE_HOME/release"
+  out="$ANFS_CNFS_STATE_HOME/release/$repo-$new"
+  mkdir -p "$ANFS_CNFS_STATE_HOME/release"
   rm -rf "$out"
   if $dry; then
     # HEAD as it is (its version, $cur): the gemspecs build; nothing is written
@@ -3141,11 +3141,11 @@ _svc_glitchtip() {
 }
 
 # Grafana: nothing to provision (no hook); point pcm's telemetry at the repo's dashboards once.
-# pcm reads a service's overrides from $PCM_CONTAINERS_HOME/<name>/local.env.
+# pcm reads a service's overrides from $ANFS_PCM_CONFIG_HOME/containers/<name>/local.env.
 _svc_telemetry() {
   $SVC_DOWN && return 0
   local env_file cur gem dir
-  env_file="${PCM_CONTAINERS_HOME:-${PCM_CONFIG_HOME:-$XDG_CONFIG_HOME/anfs/tools/pcm}/containers}/telemetry/local.env"
+  env_file="${ANFS_PCM_CONFIG_HOME:-$XDG_CONFIG_HOME/anfs/tools/pcm}/containers/telemetry/local.env"
   cur="$(sed -nE 's/^[[:space:]]*GRAFANA_DASHBOARDS_DIR=//p' "$env_file" 2>/dev/null | sed -n '$p' || true)"
   if [[ -n "$cur" ]]; then
     _svc_row telemetry configured "GRAFANA_DASHBOARDS_DIR=$cur ($(anfs_display "$env_file"))"
