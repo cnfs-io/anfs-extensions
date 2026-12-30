@@ -1,0 +1,4 @@
+# gitleaks: findings checked and allowed (talc, anfs-xd0jk, 2026-12-30). A stub's made-up key in
+# cnfs.bats's tests (the gem server's key and the fnox call it expects), no real secret.
+14b7d7e55e657efaed0fb16efc76b4fdbeeb8749:packages/rails/tests/cnfs.bats:generic-api-key:2027
+14b7d7e55e657efaed0fb16efc76b4fdbeeb8749:packages/rails/tests/cnfs.bats:generic-api-key:2137

@@ -11,6 +11,7 @@ organisation needs here reaches cnfs as a report or a request, never as commits.
   first, then lower); nothing of anfs's may depend on a resource here.
 - **Public**: no secret, host, address or personal detail is ever committed: secrets are fnox
   references, a machine's values its own `*.local.env`.
-- **Tests**: a package's own, `bats packages/<name>/tests </dev/null`, in a temp HOME; a tool's
-  `anfs tool validate <package>`.
+- **Tests**: a package's own, in a temp HOME: `bats packages/cli/tests </dev/null` (the CLI's,
+  `cnfs.bats`), `ruby packages/rails/tests/catalog_test.rb` (rails has no bats: its engine catalog's
+  Minitest; cnfs.bats runs it too); a tool's `anfs tool validate <package>`.
 - **History**: split from cnfs-io/.anfs (packages/, containers/, skills/) with its history (git filter-repo, 2026-12-30, talc anfs-xd0jk); cnfs-io/.anfs keeps the organisation (organization.yml, spaces/).

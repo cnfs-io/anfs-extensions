@@ -1,4 +1,4 @@
-# cnfs.sh — cnfs's shell integration (cnfs/rails), in either shell: its completion and the cnfs()
+# cnfs.sh — cnfs's shell integration (cnfs/cli), in either shell: its completion and the cnfs()
 # wrapper.
 
 command -v cnfs >/dev/null 2>&1 || return 0
