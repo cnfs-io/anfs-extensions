@@ -1,6 +1,8 @@
-version: 0.5.1
-description: "cnfs: make, serve and check Rails apps and engines on Partitia"
+version: 0.6.0
+description: "Rails, its gems and the templates rails new and cnfs use (~/.config/rails)"
 author: rjayroach
 categories: [pde]
+# The templates, recipes and engine catalog stay here: plain `rails new` uses them too, through
+# railsrc; the cnfs CLI is cnfs/cli (cnfs-5rrl), which depends on this package
 depends:
   - anfs/ruby

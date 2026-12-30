@@ -1,0 +1,8 @@
+version: 0.6.0
+description: "cnfs: make, serve and check Rails apps and engines on Partitia"
+author: rjayroach
+categories: [pde]
+# The cnfs CLI, out of cnfs/rails (cnfs-5rrl): it reads cnfs/rails's templates, recipes and
+# engine catalog (~/.config/rails) and runs its gems (brakeman, bundler-audit), hence the dependency
+depends:
+  - cnfs/rails

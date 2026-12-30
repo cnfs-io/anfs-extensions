@@ -24,7 +24,7 @@ use the table.
 | partitia | six gems every CNFS app is built on | a library for many apps |
 | appwork | business engines (crm, chatter, gtd) apps mount | a library for many apps |
 | an app (testbed, LGAT's) | one product | that product, at its load |
-| cnfs CLI (cnfs-io/anfs-extensions, packages/rails) | a developer tool | one developer's machine |
+| cnfs CLI (cnfs-io/anfs-extensions, packages/cli) | a developer tool | one developer's machine |
 
 The design decisions live in the docs repo (`~/spaces/cnfs/cnfs-dev/docs`):
 `units/<unit>.md` has each unit's decisions (support.md D1-D10 for the family), and

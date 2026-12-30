@@ -26,7 +26,8 @@ depend on anfs's, never the other way.
 
 | Package | What it is |
 | --- | --- |
-| rails | cnfs: make, serve and check Rails apps and engines on Partitia (the `cnfs` CLI) |
+| cli | cnfs: make, serve and check Rails apps and engines on Partitia (the `cnfs` CLI; depends on rails) |
+| rails | Rails, its gems and the templates rails new and cnfs use (~/.config/rails) |
 
 | Container | What it is |
 | --- | --- |

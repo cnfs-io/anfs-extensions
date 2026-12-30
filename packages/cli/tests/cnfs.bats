@@ -2,7 +2,7 @@
 # cnfs — offline: a temp HOME, and `rails`, `tail` and an app's bin/dev are stubs that
 # record how they were run.
 #
-#   bats packages/rails/tests/cnfs.bats
+#   bats packages/cli/tests/cnfs.bats
 
 bats_require_minimum_version 1.5.0
 unset ANFS_JOB _ANFS_JOB_SAID  # a person's ANFS_JOB never reaches a test (lib/anfs/job.sh)
@@ -514,7 +514,7 @@ recipe_config() {
 }
 
 @test "the single and multi recipes select the engines in D3's order with ui (D9), and answer every question" {
-  RAILS_SRC="$BATS_TEST_DIRNAME/../home/.config/rails"
+  RAILS_SRC="$BATS_TEST_DIRNAME/../../rails/home/.config/rails"
   ruby -e 'require "active_support"' 2>/dev/null || skip "no ruby with activesupport"
   mkdir -p "$HOME/apps/app/cnfs"
   cp "$RAILS_SRC/partitia.yml" "$TEMPLATES/partitia.yml"
@@ -836,7 +836,7 @@ EOF
 # A gem-local home ($HOME/gems) of made-up engines, and the shipped catalog.rb beside the templates
 catalog_home() {
   local name meta
-  cp "$BATS_TEST_DIRNAME/../home/.config/rails/catalog.rb" "$TEMPLATES/catalog.rb"
+  cp "$BATS_TEST_DIRNAME/../../rails/home/.config/rails/catalog.rb" "$TEMPLATES/catalog.rb"
   export RUBY_LOCAL_GEMS_HOME="$HOME/gems"
   for name in partitia-support partitia-tenanted appwork-okf appwork-odd; do
     mkdir -p "$HOME/src/$name"
@@ -878,7 +878,7 @@ catalog_home() {
 
 @test "the catalog resolver's unit tests pass (catalog_test.rb)" {
   ruby -e 'require "minitest"' 2>/dev/null || skip "no ruby with minitest"
-  run ruby "$BATS_TEST_DIRNAME/catalog_test.rb"
+  run ruby "$BATS_TEST_DIRNAME/../../rails/tests/catalog_test.rb"
   echo "$output"
   [ "$status" -eq 0 ]
   [[ "$output" == *" 0 failures, 0 errors"* ]]
