@@ -294,9 +294,15 @@ EOF
   CNFS_GEMS_TIMEOUT=1 run "$CNFS" new r two
   [ "$status" -eq 1 ]
   grep -qx "pcm up cnfs/gemstash" "$CALLS"
-  CNFS_GEM_SOURCE=git run "$CNFS" new r three
+  CNFS_GEM_SOURCE=svn run "$CNFS" new r three
   [ "$status" -eq 64 ]
-  [[ "$output" == *"CNFS_GEM_SOURCE is gemstash or local, not 'git'"* ]]
+  [[ "$output" == *"CNFS_GEM_SOURCE is gemstash, git or local, not 'svn'"* ]]
+  # git: the templates are told, and no gem server is asked for
+  : > "$CALLS"
+  CNFS_GEM_SOURCE=git run "$CNFS" new r four
+  [ "$status" -eq 0 ]
+  ! grep -qE '^(curl|pcm)' "$CALLS"
+  grep -q "^rails new four source=git " "$CALLS"
 }
 
 @test "new refuses an app that is there, and -f replaces it" {
@@ -880,6 +886,14 @@ catalog_home() {
 @test "the catalog resolver's unit tests pass (catalog_test.rb)" {
   ruby -e 'require "minitest"' 2>/dev/null || skip "no ruby with minitest"
   run ruby "$BATS_TEST_DIRNAME/../../rails/tests/catalog_test.rb"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *" 0 failures, 0 errors"* ]]
+}
+
+@test "the partitia template's gem sources: its unit tests pass (gem_source_test.rb)" {
+  ruby -e 'require "minitest"; require "thor"' 2>/dev/null || skip "no ruby with minitest and thor"
+  run ruby "$BATS_TEST_DIRNAME/../../rails/tests/gem_source_test.rb"
   echo "$output"
   [ "$status" -eq 0 ]
   [[ "$output" == *" 0 failures, 0 errors"* ]]

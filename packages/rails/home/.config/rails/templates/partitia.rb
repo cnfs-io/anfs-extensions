@@ -18,9 +18,10 @@
 # linked engine's gemspec metadata, partitia.requires, .tenancy, .install_after...) adds what
 # they require, checks tenancy, and orders the installers (tenanted first: support installs after
 # it). Each engine is added to the Gemfile by gem name, from the gem server (cnfs gems: a
-# `source "<CNFS_GEMS_URL>/private"` block, the lockfile free of local paths), or with
-# CNFS_GEM_SOURCE=local from gem-local's checkouts ($RUBY_LOCAL_GEMS_HOME, `gem-local list`),
-# then bundled; the installers run in that order,
+# `source "<CNFS_GEMS_URL>/private"` block, the lockfile free of local paths), with
+# CNFS_GEM_SOURCE=git from their release tags in their public repositories (a lockfile anyone can
+# bundle), or with CNFS_GEM_SOURCE=local from gem-local's checkouts ($RUBY_LOCAL_GEMS_HOME,
+# `gem-local list`), then bundled; the installers run in that order,
 # then db:prepare, then (with tenanted) db:seed provisions the platform database and the demo
 # tenants. The app keeps its recipe in cnfs/recipe.yml, so
 # `cnfs template apply partitia` in it does the same again; the installers are idempotent, so a
@@ -90,12 +91,16 @@ def partitia_gem_in_gemfile?(name)
 end
 
 # Where the engines come from (cnfs's CNFS_GEM_SOURCE): gemstash, the gem server's private
-# source (the default: released gems, a lockfile any machine or image can bundle), or local,
-# gem-local's checkouts (working on the gems themselves)
+# source (the default: released gems, a lockfile that needs that server); git, the release tag in
+# each engine's public repository (a lockfile anyone can bundle: what a promoted app needs); or
+# local, gem-local's checkouts (working on the gems themselves). Each has a branch in
+# partitia_gem_line and in partitia_gem_blocks, and is named in cnfs's cmd_new
+PARTITIA_GEM_SOURCES = %w[gemstash git local].freeze
+
 def partitia_gem_source
   source = ENV.fetch("CNFS_GEM_SOURCE", "").strip
   source = "gemstash" if source.empty?
-  raise Thor::Error, "partitia: CNFS_GEM_SOURCE is gemstash or local, not #{source}" unless %w[gemstash local].include?(source)
+  raise Thor::Error, "partitia: CNFS_GEM_SOURCE is gemstash, git or local, not #{source}" unless PARTITIA_GEM_SOURCES.include?(source)
 
   source
 end
@@ -105,14 +110,70 @@ def partitia_gems_source_url
 end
 
 # One engine's Gemfile line: from the gem server, the release series of the catalog's checkout
-# (the gems are released in lockstep); from a checkout, its gem-local link, read when bundler runs
-# so no path into anyone's home is written into the Gemfile
+# (the gems are released in lockstep); from Git, its name (the block's tag is the version); from a
+# checkout, its gem-local link, read when bundler runs so no path into anyone's home is written
+# into the Gemfile
 def partitia_gem_line(engine)
-  if partitia_gem_source == "local"
-    %(gem "#{engine.name}", path: "\#{partitia_gems}/#{engine.name}")
+  case partitia_gem_source
+  when "local" then %(gem "#{engine.name}", path: "\#{partitia_gems}/#{engine.name}")
+  when "git" then %(gem "#{engine.name}")
   else
     series = Gem::Version.new(engine.version).segments.first(2).join(".")
     %(gem "#{engine.name}", "~> #{series}.0")
+  end
+end
+
+# The engines' lines, each in its Bundler groups (partitia.groups; dev's: development test)
+def partitia_gem_lines(engines)
+  engines.map do |engine|
+    line = partitia_gem_line(engine)
+    engine.groups.any? ? "group #{engine.groups.map { |g| ":#{g}" }.join(', ')} do\n  #{line}\nend" : line
+  end.join("\n")
+end
+
+# An engine's repository and release tag: cnfs release tags a repository's gems in lockstep,
+# v<VERSION>, and VERSION stays at the last release until the next. Refused, before anything is
+# written, when nobody else could bundle it: no public repository, or it needs a gem at an
+# unreleased version (partitia-anfs's anfs-sdk), which its own release tag does not bring
+def partitia_git_release(engine)
+  raise Thor::Error, "partitia: #{engine.name}'s gemspec names no https repository (source_code_uri): CNFS_GEM_SOURCE=git cannot fetch it" unless engine.repository
+
+  if engine.unreleased.any?
+    raise Thor::Error, "partitia: #{engine.name} needs unreleased gems (#{engine.unreleased.join(', ')}): " \
+                       "CNFS_GEM_SOURCE=git takes releases only; use CNFS_GEM_SOURCE=local, or leave #{engine.name} out"
+  end
+
+  [engine.repository, "v#{engine.version}"]
+end
+
+# What goes into the Gemfile for engines: a comment, then a block per source
+def partitia_gem_blocks(engines)
+  indented = ->(list) { partitia_gem_lines(list).gsub(/^/, "  ") }
+  case partitia_gem_source
+  when "local"
+    # Once: a later apply adds its lines below
+    home = <<~RUBY unless File.read(File.join(destination_root, "Gemfile")).include?("partitia_gems =")
+
+      # Partitia's and appwork's engines, by gem name from gem-local's links (gem-local list;
+      # CNFS_GEM_SOURCE=local)
+      partitia_gems = ENV.fetch("RUBY_LOCAL_GEMS_HOME") { File.join(ENV.fetch("XDG_DATA_HOME") { File.join(Dir.home, ".local/share") }, "gems") }
+    RUBY
+    "#{home}#{partitia_gem_lines(engines)}\n"
+  when "git"
+    blocks = engines.group_by { |e| partitia_git_release(e) }.map do |(repository, tag), list|
+      %(git "#{repository}", tag: "#{tag}" do\n#{indented.call(list)}\nend\n)
+    end
+    "\n# Partitia's and appwork's engines, from their release tags (another release: change the tag,\n" \
+      "# then bundle install)\n#{blocks.join}"
+  else
+    <<~RUBY
+
+      # Partitia's and appwork's engines, from the gem server's private source (cnfs gems;
+      # cnfs new with CNFS_GEM_SOURCE=git names their release tags instead, local gem-local's checkouts)
+      source "#{partitia_gems_source_url}" do
+      #{indented.call(engines)}
+      end
+    RUBY
   end
 end
 
@@ -121,32 +182,7 @@ def partitia_add_gems
   missing = engines.reject { |e| partitia_gem_in_gemfile?(e.name) }
   return say_status(:identical, "Gemfile (#{engines.join(', ')})", :blue) if missing.empty?
 
-  lines = missing.map do |engine|
-    line = partitia_gem_line(engine)
-    # partitia.groups (dev's: development test)
-    engine.groups.any? ? "group #{engine.groups.map { |g| ":#{g}" }.join(', ')} do\n  #{line}\nend" : line
-  end
-  if partitia_gem_source == "local"
-    gemfile = File.read(File.join(destination_root, "Gemfile"))
-    unless gemfile.include?("partitia_gems =")
-      append_to_file "Gemfile", <<~RUBY
-
-        # Partitia's and appwork's engines, by gem name from gem-local's links (gem-local list;
-        # CNFS_GEM_SOURCE=local)
-        partitia_gems = ENV.fetch("RUBY_LOCAL_GEMS_HOME") { File.join(ENV.fetch("XDG_DATA_HOME") { File.join(Dir.home, ".local/share") }, "gems") }
-      RUBY
-    end
-    append_to_file "Gemfile", lines.map { |l| "#{l}\n" }.join
-  else
-    append_to_file "Gemfile", <<~RUBY
-
-      # Partitia's and appwork's engines, from the gem server's private source (cnfs gems;
-      # cnfs new with CNFS_GEM_SOURCE=local names gem-local's checkouts instead)
-      source "#{partitia_gems_source_url}" do
-      #{lines.join("\n").gsub(/^/, '  ')}
-      end
-    RUBY
-  end
+  append_to_file "Gemfile", partitia_gem_blocks(missing)
 end
 
 # The app's own copy of its recipe, cnfs/recipe.yml (written once): what cnfs regen and a later

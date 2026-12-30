@@ -41,7 +41,7 @@ module CnfsCatalog
   class Error < StandardError; end
 
   Engine = Struct.new(:name, :prefix, :short, :dir, :version, :tenancy, :tables, :requires, :provides,
-                      :install_after, :groups, :notes, :installer, keyword_init: true) do
+                      :install_after, :groups, :notes, :installer, :repository, :unreleased, keyword_init: true) do
     def catalogued? = !tenancy.nil?
     def to_s = name
   end
@@ -66,8 +66,18 @@ module CnfsCatalog
       requires: list.call("requires"), provides: list.call("provides"),
       install_after: list.call("install_after"), groups: list.call("groups"),
       notes: meta["partitia.notes"].to_s.strip,
-      installer: File.file?(generator) ? "#{prefix}:#{short}:install" : nil
+      installer: File.file?(generator) ? "#{prefix}:#{short}:install" : nil,
+      repository: repository(meta["source_code_uri"]),
+      # The gems it needs at a version not released yet (anfs-sdk ~> 0.52.0.dev): checkouts only
+      unreleased: spec.runtime_dependencies.select(&:prerelease?).map { |d| "#{d.name} #{d.requirement}" }
     )
+  end
+
+  # The repository a gemspec's source_code_uri is in (.../tree/main/iam names a directory of it);
+  # nil when it is not https, which is the only way in that asks nobody for a key
+  def repository(uri)
+    uri = uri.to_s.strip.sub(%r{/(-/)?(tree|blob)/.*\z}, "").chomp("/")
+    uri if uri.match?(%r{\Ahttps://[^/@\s"#\\]+/[^\s"#\\]+\z})
   end
 
   # Every linked engine of the families: <home>/<gem>/<gem>.gemspec

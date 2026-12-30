@@ -1,4 +1,4 @@
-version: 0.8.0
+version: 0.10.0
 description: "cnfs: make, serve and check Rails apps and engines on Partitia"
 author: rjayroach
 categories: [pde]

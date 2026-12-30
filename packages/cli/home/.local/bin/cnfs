@@ -707,6 +707,9 @@ where it is from.
   CNFS_GEMS_URL       The gem server, pcm's cnfs/gemstash (default
                       http://localhost:9292): cnfs gems, its mirror, release
   CNFS_GEMS_TIMEOUT   Seconds cnfs gems up waits for its /health (120)
+  CNFS_GEM_SOURCE     Where cnfs new's apps take the engines from: gemstash
+                      (default: the gem server), git (their release tags on
+                      GitHub, for an app others install) or local (checkouts)
   CNFS_RELEASE_AUDIT  What cnfs release does with cnfs audit: off, warn
                       (default: report, never block) or block; its
                       --audit wins
@@ -861,8 +864,8 @@ cmd_new() {
   case "$CNFS_GEM_SOURCE" in
     gemstash) # The recipe's engines come from the gem server: it has to answer
       [[ -z "$recipe_file" ]] || _gems_ensure ;;
-    local) ;;
-    *) anfs_fail "$CLI_EX_USAGE" "CNFS_GEM_SOURCE is gemstash or local, not '$CNFS_GEM_SOURCE'" ;;
+    git | local) ;;
+    *) anfs_fail "$CLI_EX_USAGE" "CNFS_GEM_SOURCE is gemstash, git or local, not '$CNFS_GEM_SOURCE'" ;;
   esac
   # The partitia template reads them
   export CNFS_GEM_SOURCE CNFS_GEMS_URL
