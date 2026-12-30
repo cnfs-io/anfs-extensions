@@ -81,7 +81,7 @@ cli_package_version
 # shellcheck disable=SC2034 # read by table.sh
 _ANFS_TABLE_TONES="ok=32 created=32 passed=32 running=32 exited=2 provisioned=32 configured=32 not_created=2
 deprovisioned=2 skip=2 warn=33 uncatalogued=33 unsupported=33 fail=31 failed=31 invalid=31
-mismatch=31 missing=31"
+mismatch=31 missing=31 not_run=33"
 
 _app=(--arg "[app]: An app in CNFS_APPS_HOME (default: the one you are in)")
 
@@ -91,7 +91,7 @@ cli_cmd new "Create a Rails app from a recipe, in CNFS_APPS_HOME
 rails new with the templates in ~/.config/rails, answered by the recipe: <recipe>.yml from the
 first of CNFS_RECIPES_PATH's dirs, CNFS_APPS_HOME and ~/.config/rails/recipes (the shipped
 single and multi: the partitia engines, wired) that has it. What cnfs reads of the app
-afterwards is in the app's cnfs/: recipe.yml (its own copy), cnfs.yml (services:, seeds:) and
+afterwards is in the app's cnfs/: recipe.yml (its own copy), cnfs.yml (services:, seeds:, releasable:, deploy:) and
 seeds/. In CNFS_APPS_HOME, a <name>.sh there runs instead of rails new. With one word, it is
 the app's name, and its recipe the <name>.yml there, if any. -f keeps the app's cnfs.yml. new engine <name> makes an engine of the family instead (cnfs engine new). Options cnfs does not know go on to rails new. Through the shell function
 you are left in the new app. Recipes: cnfs help recipes." \
@@ -259,9 +259,17 @@ cli_cmd promote "Copy a testbed app to the showcase repo
 
 Its committed files (git archive of HEAD: what was reviewed), its cnfs/ with them, into
 CNFS_SHOWCASE (default: ../showcase beside the repo), with .promoted recording the commit it came from. Nothing is committed there. -f
-replaces an app that is already there." \
+replaces an app that is already there. -n copies nothing: it says whether the app is ready, a row
+each, for an app here or already in the showcase, as committed at HEAD: manifest (cnfs/cnfs.yml
+says releasable: true), committed, gems (from sources anyone can reach), licence, readme, private
+(no home path or tailnet name), secrets (gitleaks, the history too) and tests (bin/ci in a
+temporary copy, at least one test). RULE STATUS DETAIL: ok, fail or not run; exit 1 unless every
+one is ok." \
   --opt "-f --force: Replace the showcase's copy" \
-  --arg "app: An app of the repo you are in" \
+  --opt "-n --dry-run: Say whether the app is ready; copy nothing" \
+  --arg "app: An app of the repo you are in (-n: or of the showcase)" \
+  --table "RULE:rule STATUS:status DETAIL:detail" \
+  --example "cnfs promote chat -n  # is it ready?" \
   --example "cnfs promote chat" \
   --example "CNFS_SHOWCASE=~/tmp/showcase cnfs promote chat"
 cli_cmd list "Engines, apps and recipes, by layer: partitia, appwork, apps
@@ -328,8 +336,8 @@ ARCHITECTURE.md and the AGENTS.md rules: its name and namespace (§1), registeri
 partitia-support (§3) and its migrations through the registry, its installer and no overwrite
 (§5), headless core gems and Phlex screens (§8, ADR 0008), no JavaScript and no default_scope,
 the catalog metadata (§9), SQLite, the CI matrix, lockfile platforms, required_ruby_version and
-the test schema (§10). An app (a name in CNFS_APPS_HOME): SQLite, its recipe recorded, no
-nested git repo. GEM STATUS CHECK DETAIL, what fails or warns (--all: every check). Patterns
+the test schema (§10). An app (a name in CNFS_APPS_HOME): SQLite, its recipe recorded, its
+cnfs/cnfs.yml's keys, no nested git repo. GEM STATUS CHECK DETAIL, what fails or warns (--all: every check). Patterns
 pick the repo's gem dirs (default: every one), else an app by name. Exit 1 if any fail." \
   --opt "-a --all: Also list the checks that pass" \
   --table "GEM:gem STATUS:status CHECK:check DETAIL:detail" \
@@ -541,7 +549,10 @@ CNFS_RECIPE set): an app's own setup script.
 The app then has a cnfs/ of its own, all that cnfs reads of it:
   recipe.yml   its copy of the recipe (recipe: the one it came from);
                cnfs regen and cnfs template apply read it
-  cnfs.yml     how it is run: services:, seeds:
+  cnfs.yml     what cnfs knows of the app: services: and seeds: (how it is
+               run), releasable: true (it may be promoted; absent: no),
+               deploy: (target name to {with: kamal, host: <public name>}).
+               An unknown key is an error (cnfs check, cnfs promote -n)
   seeds/       the recipe's seeds file, or a seed set (seed.yml)
   keep         what cnfs regen puts back, one path a line
 
@@ -1326,9 +1337,529 @@ cmd_regen() {
   [[ $failed -eq 0 ]] || exit 1
 }
 
+# --- promote -n: is the app ready? (cnfs-oodv) --------------------------------------------------
+#
+# Every gate reads the app at HEAD, from a copy in a temporary directory: what an outsider would
+# get. Nothing is written to the app or to either repository (git status without its index
+# refresh included); bin/ci's output is kept in ANFS_CNFS_STATE_HOME/promote.
+
+# The app's manifest (its cnfs/cnfs.yml, file $1) against cnfs.schema.yml, in the package's
+# directory. What is wrong with it into REPLY, "; " between; 1 when something is, 2 when it could
+# not be checked
+_manifest_check() {
+  local f="${BASH_SOURCE[0]}" l i
+  REPLY=""
+  if [[ ! -f "$_ANFS_LIB_DIR/schema.sh" ]]; then REPLY="anfs's library has no schema.sh (ppm upgrade)"; return 2; fi
+  if ! command -v yq >/dev/null 2>&1; then REPLY="yq is not installed"; return 2; fi
+  # shellcheck source=/dev/null
+  source "$_ANFS_LIB_DIR/schema.sh"
+  while [[ -L "$f" ]]; do
+    l="$(readlink "$f")"
+    case "$l" in /*) f="$l" ;; *) f="${f%/*}/$l" ;; esac
+  done
+  f="$(cd -P -- "${f%/*}/../../.." && pwd -P)/cnfs.schema.yml"
+  if [[ ! -f "$f" ]]; then REPLY="$(anfs_display "$f") is missing"; return 2; fi
+  anfs_schema_check "$f" "$1" . cnfs.yml || true
+  REPLY=""
+  for i in "${!ANFS_SCHEMA_F_PATH[@]}"; do
+    REPLY+="${REPLY:+; }${ANFS_SCHEMA_F_PATH[$i]#cnfs.yml.}: ${ANFS_SCHEMA_F_MSG[$i]}"
+  done
+  [[ -z "$REPLY" ]]
+}
+
+# The repository app $1 is in, into PROMOTE_ROOT, and the showcase's, into PROMOTE_SHOW (empty when
+# there is none): where you are, else the showcase (CNFS_SHOWCASE, else ../showcase beside it)
+_promote_find() {
+  local app="$1" root show="$CNFS_SHOWCASE" said
+  root="$(git rev-parse --show-toplevel 2>/dev/null)" || root=""
+  [[ "$show" != "~/"* ]] || show="$HOME/${show#\~/}"
+  [[ -n "$show" || -z "$root" ]] || show="$(dirname "$root")/showcase"
+  said="$show"
+  if [[ -n "$show" ]] && ! { show="$(anfs_canon "$show")" && [[ "$(git -C "$show" rev-parse --show-toplevel 2>/dev/null)" == "$show" ]]; }; then
+    show=""
+  fi
+  PROMOTE_ROOT="" PROMOTE_SHOW="$show"
+  if [[ -n "$root" && -f "$root/$app/config/application.rb" ]]; then PROMOTE_ROOT="$root"
+  elif [[ -n "$show" && -f "$show/$app/config/application.rb" ]]; then PROMOTE_ROOT="$show"
+  elif [[ -n "$show" && "$show" == "$root" ]]; then die "no app $app in $(anfs_display "$root")"
+  elif [[ -n "$show" ]]; then die "no app $app in ${root:+$(anfs_display "$root") or }the showcase $(anfs_display "$show")"
+  elif [[ -n "$root" ]]; then die "no app $app in $(anfs_display "$root"), and no showcase repository at $(anfs_display "$said") (CNFS_SHOWCASE)"
+  elif [[ -n "$said" ]]; then die "not in a git repo, and no showcase repository at $(anfs_display "$said") (CNFS_SHOWCASE)"
+  else die "not in a git repo (the testbed, or the showcase), and CNFS_SHOWCASE is not set"
+  fi
+}
+
+# Stop bin/ci when it still runs, and remove the copies (on any exit)
+_promote_cleanup() {
+  if [[ -n "${PROMOTE_PID:-}" ]] && kill -TERM -- "-$PROMOTE_PID" 2>/dev/null; then
+    local i
+    for (( i = 0; i < 20; i++ )); do kill -0 -- "-$PROMOTE_PID" 2>/dev/null || break; sleep 0.25; done
+    kill -KILL -- "-$PROMOTE_PID" 2>/dev/null || true
+  fi
+  PROMOTE_PID=""
+  [[ -z "${PROMOTE_TMP:-}" ]] || rm -rf "$PROMOTE_TMP"
+  PROMOTE_TMP=""
+}
+
+# Files that hold secrets by their name: never opened (left out of the copies and of the scans),
+# and never to be committed
+PROMOTE_KEY_FILES='(^|/)(\.env(\.[^/]*)?|[^/]*\.local\.(env|yml)|master\.key|config/([^/]*/)*[^/]*\.key)$'
+PROMOTE_KEY_SAMPLES='\.(example|sample|template)$'
+
+# The app's committed files at HEAD, but those, into dir $1 (as $1/<app>)
+_promote_copy() {
+  mkdir -p "$1"
+  git -C "$PROMOTE_ROOT" archive --format=tar HEAD -- "$PROMOTE_APP" "${PROMOTE_EXCLUDE[@]}" | tar -x -C "$1"
+}
+
+# A gate's row: RULE STATUS DETAIL; what is not ok makes the app not ready
+_promote_row() {
+  PROMOTE_ROWS+="$(anfs_row "$1" "$2" "${3//$'\n'/ }")"$'\n'
+  case "$2" in
+    ok) ;;
+    fail) PROMOTE_FAILED=$((PROMOTE_FAILED + 1)) ;;
+    *) PROMOTE_NOTRUN=$((PROMOTE_NOTRUN + 1)) ;;
+  esac
+}
+
+_promote_manifest() {
+  local yml="$1/cnfs/cnfs.yml" rc=0 targets
+  if [[ ! -f "$yml" ]]; then _promote_row manifest fail "no cnfs/cnfs.yml, so no releasable: true"; return 0; fi
+  _manifest_check "$yml" || rc=$?
+  case $rc in
+    0) ;;
+    1) _promote_row manifest fail "$REPLY"; return 0 ;;
+    *) _promote_row manifest "not run" "$REPLY"; return 0 ;;
+  esac
+  case "$(yq -r '.releasable' "$yml")" in
+    true) ;;
+    false) _promote_row manifest fail "cnfs.yml says releasable: false"; return 0 ;;
+    *) _promote_row manifest fail "cnfs.yml has no releasable:"; return 0 ;;
+  esac
+  targets="$(yq -r '.deploy // {} | to_entries | map(.key + " (" + .value.with + ", " + .value.host + ")") | join(", ")' "$yml")"
+  _promote_row manifest ok "releasable; deploys to ${targets:-nothing}"
+}
+
+_promote_committed() {
+  local n
+  n="$(git --no-optional-locks -C "$PROMOTE_ROOT" status --porcelain -- "$PROMOTE_APP" | grep -c . || true)"
+  if [[ "$n" == 0 ]]; then _promote_row committed ok "nothing uncommitted"
+  else _promote_row committed fail "$(_plural "$n" change) not committed: the other rows are of HEAD"; fi
+}
+
+# Every Gemfile and lockfile under ARGV[0]: ok or fail, then the detail. The files are parsed,
+# never run, and no server is asked. An outsider reaches a public http(s) or git URL; not a path, a
+# private address, a URL with a sign-in, or a source the Gemfile works out in code (it cannot be
+# told). A lockfile's own sources say what is resolved, so the Gemfile's repeat of one is not said
+PROMOTE_GEMS='
+require "ripper"
+require "uri"
+require "ipaddr"
+Dir.chdir(ARGV[0])
+bad = Hash.new { |h, k| h[k] = [] }
+good = []
+PRIVATE = %w[0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 ::1/128 fc00::/7 fe80::/10].map { |r| IPAddr.new(r) }
+private_host = lambda do |host|
+  h = host.downcase.delete("[]").chomp(".")
+  ip = begin; IPAddr.new(h); rescue IPAddr::Error; nil; end
+  next PRIVATE.any? { |r| r.ipv4? == ip.ipv4? && r.include?(ip) } if ip
+  !h.include?(".") || h.match?(/\.(localhost|local|internal|intranet|private|lan|home|corp|test|invalid|home\.arpa|ts\.net|sslip\.io|nip\.io)\z/)
+end
+# A URL as it is said (no sign-in), and why an outsider cannot use it (nil: they can)
+judge = lambda do |url|
+  next [url.sub(/\A[^@]*@/, ""), "over SSH, which needs a key"] if url.match?(/\A[^\/:]+@[^\/:]+:/)
+  next [nil, :path] if url.match?(/\A(file:|[.\/~]|[A-Za-z]:[\\\/])/) || !url.include?("://")
+  u = begin; URI.parse(url); rescue URI::Error; nil; end
+  shown = url.sub(/:\/\/[^\/@]*@/, "://")
+  next [shown, "not a URL that can be read"] if u.nil? || u.host.nil?
+  next [shown, "over SSH, which needs a key"] if u.scheme.to_s.include?("ssh")
+  next [shown, "a private address"] if private_host.call(u.host)
+  next [shown, "with a sign-in in its URL"] if u.userinfo
+  next [shown, "which asks for a sign-in"] if u.host == "rubygems.pkg.github.com"
+  [shown, nil]
+end
+add = lambda do |url, name|
+  shown, why = judge.call(url)
+  if why then bad[[why == :path ? nil : shown.chomp("/"), why]] |= [name].compact
+  else good << shown.sub(/\Ahttps?:\/\//, "").chomp("/").delete_suffix(".git") end
+end
+
+locks = Dir.glob("**/{Gemfile.lock,gems.locked,*.gemfile.lock}").sort
+locks.each do |f|
+  section = nil; remotes = []; names = []
+  flush = lambda do
+    remotes.each { |r| names.empty? ? add.call(section == "PATH" ? "./" : r, nil) : names.each { |n| add.call(section == "PATH" ? "./" : r, n) } }
+    remotes = []; names = []
+  end
+  (File.readlines(f, chomp: true, encoding: "UTF-8") + ["END"]).each do |l|
+    if l.match?(/\A\S/) then flush.call; section = l
+    elsif %w[GEM GIT PATH PLUGIN\ SOURCE].include?(section)
+      if (m = l.match(/\A  remote: (.+)\z/)) then remotes << m[1]
+      elsif (m = l.match(/\A    (\S+) \(/)) then names << m[1] end
+    end
+  end
+end
+
+HOSTED = { "github" => "https://github.com/", "gist" => "https://gist.github.com/", "gitlab" => "https://gitlab.com/", "bitbucket" => "https://bitbucket.org/" }
+text = lambda do |n|
+  next nil unless n.is_a?(Array)
+  next n[1][1..-1].all? { |p| p[0] == :@tstring_content } ? n[1][1..-1].map { |p| p[1] }.join : nil if n[0] == :string_literal
+  next "https://rubygems.org" if n[0] == :symbol_literal && n.flatten.include?("rubygems")
+  nil
+end
+key = lambda do |n|
+  next n[1].chomp(":") if n[0] == :@label
+  n.flatten.grep(String).first.to_s
+end
+queue = Dir.glob("**/{Gemfile,gems.rb,*.gemfile}").sort
+seen = []
+until queue.empty?
+  f = queue.shift
+  next if seen.include?(f)
+  seen << f
+  tree = Ripper.sexp(File.read(f, encoding: "UTF-8"))
+  if tree.nil? then bad[[f, "which is not Ruby that can be read"]]; next end
+  found = lambda do |kind, value, name, line|
+    v = text.call(value)
+    if kind == "path" then add.call("./", name)
+    elsif v.nil? then bad[["#{f}:#{line}", "a source worked out in code"]] |= [name].compact
+    elsif HOSTED[kind] then add.call(HOSTED[kind] + v, name)
+    else add.call(v, name) end
+  end
+  walk = lambda do |n|
+    next unless n.is_a?(Array)
+    id, args = if n[0] == :command then [n[1], n[2]]
+               elsif n[0] == :method_add_arg && n[1].is_a?(Array) && n[1][0] == :fcall then [n[1][1], n[2]] end
+    if id && id[0] == :@ident
+      args = args[1] if args.is_a?(Array) && args[0] == :arg_paren
+      list = args.is_a?(Array) && args[0] == :args_add_block ? args[1] : []
+      hash, words = list.partition { |a| a.is_a?(Array) && %i[bare_assoc_hash hash].include?(a[0]) }
+      name = %w[gem plugin].include?(id[1]) ? text.call(words[0]) : nil
+      line = id[2][0]
+      case id[1]
+      when "source", "path", "git", *HOSTED.keys then found.call(id[1], words[0], nil, line)
+      when "eval_gemfile"
+        g = text.call(words[0]); g &&= File.join(File.dirname(f), g).delete_prefix("./")
+        if g && File.file?(g) && !g.split("/").include?("..") then queue << g
+        else bad[["#{f}:#{line}", "a Gemfile outside the app, or named in code"]] end
+      end
+      if %w[gem plugin source path git].include?(id[1])
+        hash.each do |h|
+          pairs = h[0] == :hash ? (h[1] ? h[1][1] : []) : h[1]
+          pairs.each do |p|
+            next unless p[0] == :assoc_new
+            k = key.call(p[1])
+            found.call(k, p[2], name, line) if %w[path git source].include?(k) || HOSTED[k]
+          end
+        end
+      end
+    end
+    n.each { |c| walk.call(c) }
+  end
+  walk.call(tree)
+end
+
+unless (File.file?("Gemfile") && File.file?("Gemfile.lock")) || (File.file?("gems.rb") && File.file?("gems.locked"))
+  puts "fail", "no Gemfile with its Gemfile.lock: where the gems come from cannot be told"
+  exit
+end
+if bad.empty?
+  puts "ok", good.uniq.sort.join(", ") + " (not contacted)"
+else
+  puts "fail", bad.map { |(from, why), names|
+    n = names.empty? ? "" : "#{names.size} gem#{"s" if names.size > 1} from "
+    why == :path ? "#{n.empty? ? "gems from " : n}local paths" : "#{n}#{from} (#{why})"
+  }.uniq.join("; ")
+end
+'
+
+_promote_gems() {
+  local out
+  if ! out="$(ruby -e "$PROMOTE_GEMS" "$1" 2>/dev/null)" || [[ "$out" != *$'\n'* ]]; then
+    _promote_row gems "not run" "the Gemfile could not be read with $(command -v ruby || echo "ruby: it is not installed")"
+    return 0
+  fi
+  _promote_row gems "${out%%$'\n'*}" "${out#*$'\n'}"
+}
+
+# The licence file (not empty) in tree $2 of repository $1 at HEAD, its name printed
+_promote_licence_in() {
+  local mode type oid size name
+  while read -r mode type oid size name; do
+    [[ "$type" == blob && "$mode" != 120000 && "$size" != 0 ]] || continue
+    name="${name##*/}"
+    if [[ "${name,,}" =~ ^((mit|apache|bsd)-)?(licen[cs]e|copying|unlicense)([.-].*)?$ ]]; then echo "$name"; return 0; fi
+  done < <(git -C "$1" ls-tree -l HEAD ${2:+"$2"} 2>/dev/null)
+  return 1
+}
+
+_promote_licence() {
+  local name
+  if name="$(_promote_licence_in "$PROMOTE_ROOT" "$PROMOTE_APP/")"; then _promote_row licence ok "$name"
+  elif [[ -n "$PROMOTE_SHOW" ]] && name="$(_promote_licence_in "$PROMOTE_SHOW")"; then _promote_row licence ok "$name, the showcase's"
+  else _promote_row licence fail "no licence in the app$([[ -z "$PROMOTE_SHOW" ]] || echo " or in the showcase")"
+  fi
+}
+
+# The lines of the files ARGV names (all under ARGV[1], for "tree") that hold a path of this machine
+# or a tailnet name, as file:line, never the text. A readme is held to more: a path under the home
+# directory (~/work/...), which is one person's layout; ~/.config and the like are everyone's
+PROMOTE_PRIVATE='
+mode, dir, login, home = ARGV
+SOMEONE = /\A(you|your-?name|your-?user(name)?|user(name)?|name|me|example|shared)\z/i
+Dir.chdir(dir)
+files = mode == "readme" ? Dir.glob("readme{,.*}", File::FNM_CASEFOLD) : Dir.glob("**/*", File::FNM_DOTMATCH)
+files.sort.each do |f|
+  next if File.symlink?(f) || !File.file?(f)
+  body = File.binread(f)
+  next if body.include?("\0")
+  body.each_line.with_index(1) do |l, n|
+    hit = l.scan(/(?<![\w.-])\/Users\/([\w.-]+)/n).any? { |(u)| !u.match?(SOMEONE) }
+    hit ||= l.match?(/(?<![\w.-])\/home\/#{Regexp.escape(login)}(?![\w-])/n) unless login.empty?
+    hit ||= l.match?(/(?<![\w.-])#{Regexp.escape(home)}(?![\w-])/n) if home.count("/") > 1
+    hit ||= l.scan(/([a-z0-9-]+)\.ts\.net\b/in).any? { |(t)| !t.match?(/\A((your|my)-?)?(tailnet|example)(-name)?\z/i) }
+    hit ||= l.match?(/(?<![\w\/])~\/(?:[\w-]|\.local\/share\/anfs\/)/n) if mode == "readme"
+    puts "#{f}:#{n}" if hit
+  end
+end
+'
+
+_promote_readme() {
+  local dir="$1" f="" g hits
+  for g in "$dir"/*; do
+    g="${g##*/}"
+    if [[ "${g,,}" =~ ^readme(\..*)?$ && -s "$dir/$g" ]]; then f="$g"; break; fi
+  done
+  if [[ -z "$f" ]]; then _promote_row readme fail "no README in the app"; return 0; fi
+  if grep -q '^This README would normally document whatever steps are necessary' "$dir/$f"; then
+    _promote_row readme fail "$f is still the one rails new writes"
+    return 0
+  fi
+  if ! hits="$(ruby -e "$PROMOTE_PRIVATE" readme "$dir" "$(id -un)" "$HOME" 2>/dev/null)"; then
+    _promote_row readme "not run" "$f could not be searched with ruby"
+  elif [[ -n "$hits" ]]; then _promote_row readme fail "paths of this machine: $(_promote_some "$hits")"
+  else _promote_row readme ok "$f"
+  fi
+}
+
+_promote_private() {
+  local hits
+  if ! hits="$(ruby -e "$PROMOTE_PRIVATE" tree "$1" "$(id -un)" "$HOME" 2>/dev/null)"; then
+    _promote_row private "not run" "the app's files could not be searched with ruby"
+  elif [[ -n "$hits" ]]; then _promote_row private fail "a home path or a tailnet name: $(_promote_some "$hits")"
+  else _promote_row private ok "no home path or tailnet name (other private names are not looked for)"
+  fi
+}
+
+# The first three of lines $1, and how many more
+_promote_some() {
+  local -a l=()
+  mapfile -t l <<< "$1"
+  local IFS=,
+  local s="${l[*]:0:3}"
+  s="${s//,/, }"
+  (( ${#l[@]} <= 3 )) || s+=" and $(( ${#l[@]} - 3 )) more"
+  echo "$s"
+}
+
+# gitleaks over the app's files at HEAD and its history up to it: the rule and the place of each
+# finding, never what was found. .gitleaks.toml and .gitleaksignore count as the repository has
+# them committed; the history is read in a clone (its objects shared), so nothing else does
+_promote_secrets() {
+  local src="$1" t="$PROMOTE_TMP" names keys cfg f n rc out
+  names="$(git -C "$PROMOTE_ROOT" -c core.quotepath=off log --full-history --format= --name-only HEAD -- "$PROMOTE_APP" | sort -u)"
+  keys="$(grep -E "$PROMOTE_KEY_FILES" <<< "$names" | grep -vE "$PROMOTE_KEY_SAMPLES" | sed "s|^$PROMOTE_APP/||" || true)"
+  if [[ -n "$keys" ]]; then
+    _promote_row secrets fail "committed, now or in the history: $(_promote_some "$keys")"
+    return 0
+  fi
+  if ! command -v gitleaks >/dev/null 2>&1; then _promote_row secrets "not run" "gitleaks is not installed"; return 0; fi
+  if [[ "$(git -C "$PROMOTE_ROOT" rev-parse --is-shallow-repository)" == true ]]; then
+    _promote_row secrets "not run" "the repository is a shallow clone: its history is not all here"
+    return 0
+  fi
+  if ! git clone -q --shared --no-checkout "$PROMOTE_ROOT" "$t/history" 2>/dev/null; then
+    _promote_row secrets "not run" "the repository could not be cloned to read its history"
+    return 0
+  fi
+  mkdir -p "$t/gitleaks"
+  cfg="$t/gitleaks/gitleaks.toml"
+  git -C "$PROMOTE_ROOT" show HEAD:.gitleaks.toml > "$cfg" 2>/dev/null || printf '[extend]\nuseDefault = true\n' > "$cfg"
+  git -C "$PROMOTE_ROOT" show HEAD:.gitleaksignore > "$t/gitleaks/.gitleaksignore" 2>/dev/null || true
+  local -a args=(--no-banner --no-color --redact --exit-code 3 --config "$cfg" --gitleaks-ignore-path "$t/gitleaks/.gitleaksignore" --report-format json)
+  n="$(git -C "$PROMOTE_ROOT" rev-list --count HEAD -- "$PROMOTE_APP")"
+  for f in files history; do
+    rc=0
+    if [[ $f == files ]]; then
+      (cd "$src" && env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML gitleaks dir "${args[@]}" --report-path "$t/gitleaks/$f.json" "$PROMOTE_APP") \
+        > "$t/gitleaks/$f.log" 2>&1 < /dev/null || rc=$?
+    else
+      (cd "$t" && env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML gitleaks git "${args[@]}" --report-path "$t/gitleaks/$f.json" \
+        --log-opts "--full-history $PROMOTE_SHA -- $PROMOTE_APP" "$t/history") > "$t/gitleaks/$f.log" 2>&1 < /dev/null || rc=$?
+    fi
+    if [[ $rc -ne 0 && $rc -ne 3 ]] || grep -qE '(^|[^0-9])0 commits scanned' "$t/gitleaks/$f.log"; then
+      _promote_row secrets "not run" "gitleaks failed on the app's $f (exit $rc)"
+      return 0
+    fi
+  done
+  if ! out="$(ruby -rjson -e '
+      app = ARGV.shift + "/"
+      head, past = ARGV.map { |f| File.file?(f) && !File.zero?(f) ? JSON.parse(File.read(f)) || [] : [] }
+      at = ->(x) { [x["File"].to_s.delete_prefix("./").delete_prefix(app), x["RuleID"]] }
+      now = head.map { |x| at.(x) }
+      puts head.map { |x| "#{at.(x)[0]}:#{x["StartLine"]} (#{x["RuleID"]})" }.uniq
+      puts past.reject { |x| now.include?(at.(x)) }.map { |x| "#{at.(x)[0]}:#{x["StartLine"]} in #{x["Commit"].to_s[0, 7]} (#{x["RuleID"]})" }.uniq
+    ' "$PROMOTE_APP" "$t/gitleaks/files.json" "$t/gitleaks/history.json" 2>/dev/null)"; then
+    _promote_row secrets "not run" "gitleaks's report could not be read"
+  elif [[ -n "$out" ]]; then _promote_row secrets fail "gitleaks: $(_promote_some "$out")"
+  else _promote_row secrets ok "gitleaks: the committed files and $(_plural "$n" commit)"
+  fi
+}
+
+# Whether bin/ci could reach a database that is not the copy's own (dir ARGV[0]): why, else nothing.
+# Development and test must be SQLite files inside the app, named without code
+PROMOTE_DATABASE='
+require "yaml"
+f = File.join(ARGV[0], "config/database.yml")
+exit unless File.file?(f)
+y = YAML.safe_load(File.read(f).gsub(/<%.*?%>/m, "ERB"), aliases: true) || {}
+walk = lambda do |env, h|
+  h.each do |k, v|
+    if v.is_a?(Hash) then walk.call(env, v)
+    elsif %w[url host socket].include?(k) || (k == "adapter" && v != "sqlite3")
+      puts "#{env} is on a database server"; exit
+    elsif k == "database" && (v.to_s.start_with?("/", "~", "file:") || v.to_s.include?("ERB") || v.to_s.split("/").include?(".."))
+      puts "#{env} may be a database outside the app"; exit
+    end
+  end
+end
+%w[development test].each { |env| walk.call(env, y[env]) if y[env].is_a?(Hash) }
+'
+
+# The app's bin/ci in dir $1, a clean copy of its own: its status and detail, a line each, on
+# stdout. Run in the background, in a process group. What it runs sees the machine's basic
+# environment and no more (no DATABASE_URL, RAILS_MASTER_KEY or RUBYLIB of yours), and pcm, podman
+# and docker only as commands that refuse: a clean copy starts and stops no container
+_promote_tests() {
+  local dir="$1" log="$2" shims="$PROMOTE_TMP/shims" v why rc=0 t0 took runs steps
+  if _uses_rspec "$dir"; then printf 'fail\n%s\n' "RSpec is not supported (convert it to Minitest)"; return 0; fi
+  if [[ -z "$(find "$dir/test" -name '*_test.rb' -type f 2>/dev/null | head -n 1)" ]]; then
+    printf 'fail\n%s\n' "no tests (test/**/*_test.rb); bin/ci not run"; return 0
+  fi
+  if [[ ! -x "$dir/bin/ci" ]]; then printf 'fail\n%s\n' "no bin/ci"; return 0; fi
+  why="$(ruby -e "$PROMOTE_DATABASE" "$dir" 2>/dev/null)" || why="it could not be read"
+  if [[ -n "$why" ]]; then printf 'not run\n%s\n' "config/database.yml: $why, so a clean copy is not apart from it"; return 0; fi
+  while IFS= read -r v; do
+    why="$(readlink -f "$v" 2>/dev/null)" || why=""
+    [[ -n "$why" && -e "$why" && "$why" != "$dir"/* ]] || continue
+    printf 'not run\n%s\n' "${v#"$dir"/} is a link out of the app, so a clean copy is not apart from it"; return 0
+  done < <(find "$dir" -type l)
+
+  mkdir -p "$shims"
+  for v in pcm podman podman-compose docker docker-compose; do
+    printf '#!/bin/sh\necho "%s" >> "%s"\necho "%s: not in a clean copy (cnfs promote)" >&2\nexit 69\n' "$v" "$PROMOTE_TMP/containers" "$v" > "$shims/$v"
+    chmod +x "$shims/$v"
+  done
+  local -a under=()
+  v="$(_gem_ruby "$dir")"
+  [[ -z "$v" ]] || ! command -v mise >/dev/null 2>&1 || under=(mise exec "ruby@$v" --)
+  # Its gems first, so a gem server that is down is not taken for a failure of the app's
+  if [[ -f "$dir/Gemfile" ]]; then
+    if ! (_promote_clean_env "$shims"; cd "$dir" && { "${under[@]}" bundle check || "${under[@]}" bundle install; }) > "$log" 2>&1 < /dev/null; then
+      why="$(grep -iE 'could not|error|unable|not found' "$log" | sed -nE 's|//[^/@ ]*@|//|g; s/^.*(Bundler|Gem)::[A-Za-z:]*(Error|NotFound) *//; s/^[[:space:]]+//; 1p' | cut -c 1-140 || true)"
+      printf 'not run\n%s\n' "its gems do not install here: ${why:-bundle install failed} ($(anfs_display "$log"))"; return 0
+    fi
+  fi
+  t0="$(_now_us)"
+  (_promote_clean_env "$shims"; cd "$dir" && exec "${under[@]}" bin/ci) >> "$log" 2>&1 < /dev/null || rc=$?
+  took="$(_duration $(( $(_now_us) - t0 )))"
+  runs="$(sed -nE 's/^([0-9]+) runs?, [0-9]+ assertions?,.*/\1/p' "$log" | awk '{ n += $1 } END { print n + 0 }')"
+  if [[ $rc -eq 0 && "$runs" -gt 0 ]]; then printf 'ok\n%s\n' "bin/ci passed in $took, $(_plural "$runs" test)"
+  elif [[ $rc -eq 0 ]]; then printf 'fail\n%s\n' "bin/ci passed in $took but ran no tests (config/ci.rb)"
+  elif [[ -s "$PROMOTE_TMP/containers" ]]; then
+    printf 'not run\n%s\n' "bin/ci calls $(sort -u "$PROMOTE_TMP/containers" | paste -sd, - | sed 's/,/, /g'): a clean copy starts no containers ($(anfs_display "$log"))"
+  else
+    steps="$(sed -nE $'s/\033\\[[0-9;]*m//g; s/^❌ (.*) failed in .*/\\1/p' "$log" | grep -vx 'Continuous Integration' | paste -sd, - | sed 's/,/, /g' || true)"
+    printf 'fail\n%s\n' "bin/ci failed in $took at ${steps:-exit $rc}; $(_plural "$runs" test) ran ($(anfs_display "$log"))"
+  fi
+}
+
+# Leave this (sub)shell the machine's basic environment, dir $1 first on its PATH
+_promote_clean_env() {
+  local v
+  while IFS= read -r v; do
+    case "$v" in
+      PATH | HOME | USER | LOGNAME | SHELL | LANG | LC_* | TERM | TMPDIR | TZ | XDG_* | MISE_* | GEM_HOME | GEM_PATH) ;;
+      SSL_CERT_* | http_proxy | https_proxy | no_proxy | HTTP_PROXY | HTTPS_PROXY | NO_PROXY) ;;
+      *) unset "$v" 2>/dev/null || true ;;
+    esac
+  done < <(compgen -e)
+  export PATH="$1:$PATH"
+}
+
+# The readiness table of app $1; exit 1 when it is not ready
+_promote_ready() {
+  local app="$1" src log line verdict out form="${_ANFS_TABLE:-}"
+  _promote_find "$app"
+  PROMOTE_APP="$app" PROMOTE_ROWS="" PROMOTE_FAILED=0 PROMOTE_NOTRUN=0
+  PROMOTE_SHA="$(git -C "$PROMOTE_ROOT" rev-parse --verify -q HEAD)" || PROMOTE_SHA=""
+  [[ -n "$PROMOTE_SHA" ]] && git -C "$PROMOTE_ROOT" cat-file -e "HEAD:$app/config/application.rb" 2>/dev/null ||
+    die "$app is not committed in $(anfs_display "$PROMOTE_ROOT"): commit it first"
+  PROMOTE_EXCLUDE=(":(exclude,glob)$app/**/.env" ":(exclude,glob)$app/**/.env.*" ":(exclude,glob)$app/**/*.local.env"
+    ":(exclude,glob)$app/**/*.local.yml" ":(exclude,glob)$app/**/master.key" ":(exclude,glob)$app/config/**/*.key")
+
+  PROMOTE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/cnfs-promote.XXXXXX")"
+  PROMOTE_TMP="$(anfs_canon "$PROMOTE_TMP")"
+  anfs_on_exit _promote_cleanup
+  _promote_copy "$PROMOTE_TMP/src"
+  _promote_copy "$PROMOTE_TMP/run"
+  src="$PROMOTE_TMP/src/$app"
+  mkdir -p "$ANFS_CNFS_STATE_HOME/promote"
+  log="$ANFS_CNFS_STATE_HOME/promote/${PROMOTE_ROOT##*/}-$app.log"
+  : > "$log"
+
+  anfs_info "Checking $app at ${PROMOTE_ROOT##*/} ${PROMOTE_SHA:0:7}; bin/ci in a clean copy takes a while" >&2
+  # The slow gate beside the others, in a process group of its own (as cnfs up -d)
+  set -m
+  _promote_tests "$PROMOTE_TMP/run/$app" "$log" > "$PROMOTE_TMP/tests" 2>> "$log" < /dev/null &
+  PROMOTE_PID=$!
+  set +m
+  _promote_manifest "$src"
+  _promote_committed
+  _promote_gems "$src"
+  _promote_licence
+  _promote_readme "$src"
+  _promote_private "$src"
+  _promote_secrets "$PROMOTE_TMP/src"
+  wait "$PROMOTE_PID" || true
+  PROMOTE_PID=""
+  out="$(cat "$PROMOTE_TMP/tests")"
+  if [[ "$out" == *$'\n'* ]]; then _promote_row tests "${out%%$'\n'*}" "${out#*$'\n'}"
+  else _promote_row tests "not run" "it stopped before it said anything ($(anfs_display "$log"))"; fi
+  _promote_cleanup
+  anfs_on_exit ''
+
+  verdict=READY
+  if (( PROMOTE_FAILED + PROMOTE_NOTRUN > 0 )); then
+    verdict="NOT READY: "
+    (( PROMOTE_FAILED == 0 )) || verdict+="$PROMOTE_FAILED fail"
+    (( PROMOTE_NOTRUN == 0 )) || verdict+="$( (( PROMOTE_FAILED == 0 )) || echo ", ")$PROMOTE_NOTRUN not run"
+  fi
+  line="$app  ${PROMOTE_ROOT##*/} ${PROMOTE_SHA:0:7}  $(date +%Y-%m-%d)  $verdict"
+  # The heading: above the table on a terminal, else on stderr (stdout is the rows)
+  if [[ -z "$form" ]] && ! anfs_json_on && [[ -t 1 ]]; then form=aligned; fi
+  if [[ "$form" == aligned ]]; then printf '%s\n\n' "$line"; elif ! anfs_quiet; then printf '%s\n' "$line" >&2; fi
+  # A detail says what to fix: whole, on any width
+  printf '%s' "$PROMOTE_ROWS" | _ANFS_TABLE_WIDTH=0 anfs_table
+  [[ "$verdict" == READY ]] || exit 1
+}
+
 cmd_promote() {
   local app="$1" root show dest sha
   [[ "$app" =~ ^[a-zA-Z][a-zA-Z0-9_-]*$ ]] || anfs_fail "$CLI_EX_USAGE" "not an app name: $app"
+  if ${CLI_OPT[dry-run]:-false}; then _promote_ready "$app"; return; fi
+  # The copy is an action; only -n prints a list (--json: JSON Lines)
+  anfs_json_action
   root="$(_apps_root)"
   [[ -f "$root/$app/config/application.rb" ]] || die "no app $app in $(anfs_display "$root")"
   [[ -n "$(git -C "$root" ls-files -- "$app" | head -n 1)" ]] || die "$app is not committed in $(anfs_display "$root"): promote what was reviewed"
@@ -1888,8 +2419,8 @@ _check_catalog() {
 
 cmd_engine_check() { cmd_check "$@"; }
 
-# An app's contract (the apps layer): SQLite, the recipe it was made from recorded, no git repo
-# of its own inside another (the testbed's apps are its files)
+# An app's contract (the apps layer): SQLite, the recipe it was made from recorded, its cnfs.yml
+# as cnfs.schema.yml says, no git repo of its own inside another (the testbed's apps are its files)
 _check_app() {
   local app="$1" outer
   CHECK_GEM="${app##*/}"
@@ -1902,6 +2433,16 @@ _check_app() {
     _check ok "recipe" "$(sed -nE 's/^recipe:[[:space:]]*//p' "$app/cnfs/recipe.yml" | head -n 1)"
   else
     _check warn "recipe" "no recipe: in cnfs/recipe.yml (not made by cnfs new <recipe>)"
+  fi
+  local rc=0
+  if [[ ! -f "$app/cnfs/cnfs.yml" ]]; then _check ok "cnfs.yml" "none"
+  else
+    _manifest_check "$app/cnfs/cnfs.yml" || rc=$?
+    case $rc in
+      0) _check ok "cnfs.yml" ;;
+      1) _check fail "cnfs.yml" "$REPLY" ;;
+      *) _check warn "cnfs.yml" "not checked: $REPLY" ;;
+    esac
   fi
   if [[ -e "$app/.git" ]] && outer="$(git -C "$app/.." rev-parse --show-toplevel 2>/dev/null)"; then
     _check fail "nested git" "$(anfs_display "$app") is a repo inside $(anfs_display "$outer"): rm -rf .git"
@@ -2926,7 +3467,7 @@ cmd_gems_key() {
 CNFS_SERVICE_DEFAULTS='partitia-signin: authentik
 partitia-support: telemetry glitchtip'
 
-# The app's cnfs/cnfs.yml, how it is run. Prints the path; fails when there is none.
+# The app's cnfs/cnfs.yml, what cnfs knows of it. Prints the path; fails when there is none.
 _app_yml() {
   [[ -f "$1/cnfs/cnfs.yml" ]] && echo "$1/cnfs/cnfs.yml"
 }
@@ -2969,7 +3510,7 @@ _new_services() {
   if [[ -z "$yml" ]]; then
     yml="$app/cnfs/cnfs.yml"
     mkdir -p "$app/cnfs"
-    printf -- '---\n' > "$yml"
+    printf -- '---\n# What cnfs knows about this app. Public: no secrets, no private addresses\n' > "$yml"
   fi
   local text=""
   IFS= read -r -d '' text < "$yml" || true

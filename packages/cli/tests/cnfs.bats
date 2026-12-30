@@ -230,6 +230,7 @@ EOF
   run --separate-stderr "$CNFS" new demo
   [ "$status" -eq 0 ]
   [ "$(head -n 1 "$HOME/apps/demo/cnfs/cnfs.yml")" = "---" ]
+  [[ "$(sed -n 2p "$HOME/apps/demo/cnfs/cnfs.yml")" == "# What cnfs knows about this app."* ]]
   [ "$(sed -n '$p' "$HOME/apps/demo/cnfs/cnfs.yml")" = "services: [authentik, telemetry, glitchtip]" ]
   [[ "$stderr" == *"Services: authentik, telemetry, glitchtip (~/apps/demo/cnfs/cnfs.yml)"* ]]
   [ ! -e "$HOME/apps/demo.yml" ]
@@ -472,7 +473,7 @@ EOF2
   run "$CNFS" __tables
   [ "$status" -eq 0 ]
   local t
-  for t in list "engine list" "engine check" services smoke ci test lint ps; do
+  for t in list "engine list" "engine check" services smoke ci test lint ps promote; do
     [[ "$output" == *"$t"$'\0'* ]] || { echo "no --table: $t"; return 1; }
   done
   # A summary's first line stands alone; its details come after a blank line
@@ -2374,6 +2375,40 @@ EOF2
   [[ "$output" == *"shop"$'\t'"ok"$'\t'"SQLite"* ]]
   [[ "$output" == *"shop"$'\t'"ok"$'\t'"recipe"$'\t'"multi"* ]]
   [[ "$output" == *"shop"$'\t'"fail"$'\t'"nested git"* ]]
+  [[ "$output" == *"shop"$'\t'"ok"$'\t'"cnfs.yml"$'\t'"none"* ]]
+}
+
+# cnfs.yml's text $1 as shop's, through cnfs check: its cnfs.yml row
+yml_check() {
+  mkdir -p "$HOME/apps/shop/config" "$HOME/apps/shop/cnfs"
+  touch "$HOME/apps/shop/config/application.rb"
+  printf '%b' "$1" > "$HOME/apps/shop/cnfs/cnfs.yml"
+  CNFS_APPS_HOME="$HOME/apps" run "$CNFS" check shop --all --check=cnfs.yml
+}
+
+@test "check: an app's cnfs.yml against its schema; a typo, a missing or wrong value is said" {
+  local y
+  # What apps have today, and the new keys
+  for y in '---\nservices: []\n' 'services: [authentik, telemetry]\nseeds: seeds/demo\n' 'services: authentik telemetry\n' \
+    '---\n# nothing yet\n' 'releasable: false\ndeploy: {}\n' \
+    'services: []\nreleasable: true\ndeploy:\n  demo: {with: kamal, host: demo.example.com}\n'; do
+    yml_check "$y"
+    [[ "$output" == "shop"$'\t'"ok"$'\t'"cnfs.yml"* ]] || { echo "$y: $output"; return 1; }
+  done
+  yml_check 'releaseable: true\n'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"fail"$'\t'"cnfs.yml"$'\t'*"has no key releaseable (it takes "*"releasable"* ]]
+  yml_check 'releasable: "yes"\n'
+  [[ "$output" == *"releasable: is a string: it takes true or false"* ]]
+  yml_check 'deploy:\n  demo: {with: kamal}\n'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"deploy.demo.host: is required"* ]]
+  yml_check 'deploy:\n  demo: {host: demo.example.com}\n'
+  [[ "$output" == *"deploy.demo.with: is required"* ]]
+  yml_check 'deploy:\n  demo: {with: ftp, host: https://x, port: 1}\n'
+  [[ "$output" == *"ftp is not one of kamal"* && "$output" == *"'https://x' is not valid"* && "$output" == *"has no key port"* ]]
+  yml_check 'services: {authentik: true}\n'
+  [ "$status" -eq 1 ]
 }
 
 # A recipes repo at $HOME/tb (recipes/single.yml, its app committed, its own code listed in
@@ -2444,6 +2479,292 @@ EOF2
   [ "$status" -eq 0 ]
   CNFS_SHOWCASE="$HOME/elsewhere" run "$CNFS" promote single
   [[ "$output" == *"no showcase at ~/elsewhere"* ]]
+}
+
+# An app, shop, ready in every gate, committed in $HOME/tb; $HOME/showcase a repo with a licence.
+# gitleaks and bundle are stubs; bin/ci says what Rails' runner does
+ready_app() {
+  mkdir -p "$HOME/tb/shop/"{config,cnfs,bin,test/models} "$HOME/showcase"
+  touch "$HOME/tb/shop/config/application.rb" "$HOME/tb/shop/test/models/thing_test.rb"
+  printf 'services: []\nreleasable: true\ndeploy:\n  demo: {with: kamal, host: demo.example.com}\n' > "$HOME/tb/shop/cnfs/cnfs.yml"
+  printf 'development:\n  adapter: sqlite3\n  database: storage/development.sqlite3\n' > "$HOME/tb/shop/config/database.yml"
+  printf 'source "https://rubygems.org"\ngem "rails"\n' > "$HOME/tb/shop/Gemfile"
+  printf 'GEM\n  remote: https://rubygems.org/\n  specs:\n    rails (8.1.4)\n' > "$HOME/tb/shop/Gemfile.lock"
+  printf '# Shop\n\nSettings are in `~/.config/shop`. cp -r /Users/you/shop\n' > "$HOME/tb/shop/README.md"
+  ci_says <<'EOF'
+echo "12 runs, 30 assertions, 0 failures, 0 errors, 0 skips"
+EOF
+  local r
+  for r in tb showcase; do
+    git -C "$HOME/$r" init -q
+    git -C "$HOME/$r" config user.email t@t
+    git -C "$HOME/$r" config user.name t
+  done
+  echo "MIT License" > "$HOME/showcase/LICENSE"
+  commit_in showcase
+  commit_in tb
+  stub gitleaks <<'EOF'
+exit 0
+EOF
+  stub bundle <<'EOF'
+echo "bundle $*" >> "$HOME/bundled"
+EOF
+  cd "$HOME/tb"
+}
+
+ci_says() {
+  { echo '#!/usr/bin/env bash'; cat; } > "$HOME/tb/shop/bin/ci"
+  chmod +x "$HOME/tb/shop/bin/ci"
+}
+
+commit_in() { git -C "$HOME/$1" add -A -f && git -C "$HOME/$1" commit -qm x; }
+
+# promote shop -n: the row of gate $1 is status $2, its detail holding $3
+gate_is() {
+  run --separate-stderr "$CNFS" promote shop -n
+  [[ $'\n'"$output" == *$'\n'"$1"$'\t'"$2"$'\t'*"$3"* ]] || { echo "want $1 $2 $3, got:"; echo "$output"; echo "$stderr"; return 1; }
+  if [[ "$2" != ok ]]; then [ "$status" -eq 1 ] && [[ "$stderr" == *"NOT READY: "* ]]; fi
+}
+
+@test "promote -n: a ready app, every gate a row, exit 0; nothing written to the app or either repo" {
+  ready_app
+  local before after
+  state() { local r; for r in tb showcase; do (cd "$HOME/$r" && find . -type f -exec cksum {} + | sort; git rev-parse HEAD); done; }
+  before="$(state)"
+  mkdir "$BATS_TEST_TMPDIR/tmp"
+  TMPDIR="$BATS_TEST_TMPDIR/tmp" run --separate-stderr "$CNFS" promote shop -n
+  [ "$status" -eq 0 ]
+  [ "$(cut -f 1,2 <<< "$output" | tr '\t\n' '  ')" = "manifest ok committed ok gems ok licence ok readme ok private ok secrets ok tests ok " ]
+  [[ "$output" == *"releasable; deploys to demo (kamal, demo.example.com)"* && "$output" == *"LICENSE, the showcase's"* ]]
+  [[ "$output" == *"bin/ci passed in "*", 12 tests"* && "$output" == *"rubygems.org (not contacted)"* ]]
+  [[ "$stderr" == *"shop  tb "*"  READY"* ]]
+  after="$(state)"
+  [ "$before" = "$after" ]
+  [ ! -e "$HOME/showcase/shop" ]
+  [ -z "$(ls -A "$BATS_TEST_TMPDIR/tmp")" ]
+  _ANFS_TABLE="" run --separate-stderr "$CNFS" promote shop -n --json
+  [ "$(ruby -rjson -e 'puts JSON.parse($stdin.read).size' <<< "$output")" = 8 ]
+  # The heading is above the table on a terminal
+  _ANFS_TABLE=aligned run --separate-stderr "$CNFS" promote shop -n
+  [[ "${lines[0]}" == "shop  tb "*"READY" && "${lines[1]}" == "RULE "*"STATUS"*"DETAIL" ]]
+}
+
+@test "promote -n: an app already in the showcase, from there or from the testbed; one that is nowhere is said" {
+  ready_app
+  mv "$HOME/tb/shop" "$HOME/showcase/shop"
+  commit_in showcase
+  cd "$HOME/showcase"
+  gate_is licence ok "LICENSE, the showcase's"
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"shop  showcase "* ]]
+  cd "$HOME/tb"
+  gate_is tests ok "12 tests"
+  [[ "$stderr" == *"shop  showcase "* ]]
+  run "$CNFS" promote nope -n
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no app nope in ~/tb or the showcase ~/showcase"* ]]
+  CNFS_SHOWCASE="$HOME/elsewhere" run "$CNFS" promote shop -n
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no app shop in ~/tb, and no showcase repository at ~/elsewhere (CNFS_SHOWCASE)"* ]]
+  cd "$HOME"
+  run "$CNFS" promote shop -n
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not in a git repo"*"CNFS_SHOWCASE is not set"* ]]
+  CNFS_SHOWCASE="$HOME/showcase" run --separate-stderr "$CNFS" promote shop -n
+  [ "$status" -eq 0 ]
+  mkdir -p "$HOME/tb/new/config" && touch "$HOME/tb/new/config/application.rb"
+  cd "$HOME/tb"
+  run "$CNFS" promote new -n
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"new is not committed in ~/tb"* ]]
+}
+
+@test "promote -n: manifest and committed" {
+  ready_app
+  echo "services: []" > shop/cnfs/cnfs.yml
+  # What is not committed is not read: only said
+  gate_is committed fail "1 change not committed"
+  [[ "$output" == *"manifest"$'\t'"ok"* ]]
+  commit_in tb
+  gate_is manifest fail "cnfs.yml has no releasable:"
+  echo "releasable: false" > shop/cnfs/cnfs.yml; commit_in tb
+  gate_is manifest fail "releasable: false"
+  echo "releaseable: true" > shop/cnfs/cnfs.yml; commit_in tb
+  gate_is manifest fail "has no key releaseable"
+  git rm -qf shop/cnfs/cnfs.yml; git commit -qm x
+  gate_is manifest fail "no cnfs/cnfs.yml"
+}
+
+@test "promote -n: gems fails on a private address, a path, a sign-in, SSH, or a source worked out in code" {
+  ready_app
+  printf 'source "https://rubygems.org"\n# source "http://localhost:1"\nsource "http://localhost:9292/private" do\n  gem "partitia-ui"\nend\n' > shop/Gemfile
+  printf 'GEM\n  remote: http://localhost:9292/private/\n  specs:\n    partitia-ui (0.2.0)\n    partitia-iam (0.2.0)\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rails (8.1.4)\n' > shop/Gemfile.lock
+  commit_in tb
+  gate_is gems fail "2 gems from http://localhost:9292/private (a private address)"
+  printf 'GEM\n  remote: https://rubygems.org/\n  specs:\n    rails (8.1.4)\n' > shop/Gemfile.lock
+  local line want
+  while IFS='|' read -r line want; do
+    printf 'source "https://rubygems.org"\n%s\n' "$line" > shop/Gemfile
+    commit_in tb
+    gate_is gems fail "$want"
+    [[ "$output" != *hunter2* ]]
+  done <<'EOF'
+gem "x", path: "../x"|1 gem from local paths
+gem "x", :git => "git@github.com:a/x.git"|over SSH
+gem "x", git: "https://me:hunter2@github.com/a/x"|with a sign-in in its URL
+gem "x", source: "https://gems.box.ts.net"|a private address
+source ENV.fetch("GEMS")|Gemfile:2 (a source worked out in code)
+source "https://10.1.2.3"|https://10.1.2.3 (a private address)
+EOF
+  # Public: a git tag on GitHub
+  printf 'source "https://rubygems.org"\ngem "partitia-ui", github: "cnfs-io/partitia", tag: "v0.2.0"\n' > shop/Gemfile
+  commit_in tb
+  gate_is gems ok "github.com/cnfs-io/partitia, rubygems.org"
+  git rm -qf shop/Gemfile.lock; git commit -qm x
+  gate_is gems fail "no Gemfile with its Gemfile.lock"
+  stub ruby <<'EOF'
+exit 1
+EOF
+  gate_is gems "not run" "could not be read"
+}
+
+@test "promote -n: licence, readme and private" {
+  ready_app
+  git -C "$HOME/showcase" rm -q LICENSE; git -C "$HOME/showcase" commit -qm x
+  gate_is licence fail "no licence in the app or in the showcase"
+  echo MIT > shop/LICENCE.md; commit_in tb
+  gate_is licence ok "LICENCE.md"
+  printf '# Shop\n\ncd ~/spaces/shop\n' > shop/README.md; commit_in tb
+  gate_is readme fail "paths of this machine: README.md:3"
+  printf '# README\n\nThis README would normally document whatever steps are necessary to get the\n' > shop/README.md; commit_in tb
+  gate_is readme fail "still the one rails new writes"
+  git rm -q shop/README.md; git commit -qm x
+  gate_is readme fail "no README"
+  echo "# Shop" > shop/README.md; commit_in tb
+  gate_is private ok "no home path or tailnet name"
+  printf 'a\nhost: box.some-name.ts.net\nx: https://<machine>.example.ts.net\n' > shop/config/a.yml
+  echo "$HOME/x" > shop/config/b.yml
+  echo "/scim/v2/Users/12 /Users/sam/x" > shop/config/c.yml
+  commit_in tb
+  gate_is private fail "config/a.yml:2, config/b.yml:1, config/c.yml:1"
+  [[ "$output" != *some-name* ]]
+  stub ruby <<'EOF'
+exit 1
+EOF
+  gate_is private "not run" "could not be searched"
+}
+
+@test "promote -n: secrets: a finding's place and never its text; a key file by its name, unopened; not run is not ok" {
+  ready_app
+  stub gitleaks <<'EOF'
+while [[ $# -gt 0 ]]; do case "$1" in --report-path) out="$2" ;; --redact) redact=1 ;; esac; shift; done
+[[ -n "${redact:-}" ]] || exit 9
+echo '[{"RuleID":"generic-api-key","File":"shop/config/x.rb","StartLine":3,"Commit":"abcdef0123","Secret":"hunter2","Match":"k=hunter2"}]' > "$out"
+echo "found hunter2"
+exit 3
+EOF
+  gate_is secrets fail "gitleaks: config/x.rb:3 (generic-api-key)"
+  [[ "$output$stderr" != *hunter2* ]]
+  stub gitleaks <<'EOF'
+exit 1
+EOF
+  gate_is secrets "not run" "gitleaks failed"
+  stub gitleaks <<'EOF'
+[[ "$1" != git ]] || echo "INF 0 commits scanned." >&2
+EOF
+  gate_is secrets "not run" "gitleaks failed on the app's history"
+  # A sample is no key file; a key file is, also once it is only in the history
+  stub gitleaks <<'EOF'
+exit 0
+EOF
+  echo A= > shop/.env.example; commit_in tb
+  gate_is secrets ok "the committed files and 2 commits"
+  echo hunter2 > shop/config/master.key; commit_in tb
+  gate_is secrets fail "committed, now or in the history: config/master.key"
+  git rm -qf shop/config/master.key; git commit -qm x
+  gate_is secrets fail "config/master.key"
+}
+
+@test "promote -n: secrets is not run without gitleaks" {
+  ready_app
+  rm "$BATS_TEST_TMPDIR/bin/gitleaks"
+  # A PATH without the machine's gitleaks: links to what cnfs needs
+  local c d
+  mkdir "$BATS_TEST_TMPDIR/few"
+  for c in bash env git ruby yq awk sed grep tar gzip find sort sleep mktemp readlink dirname basename date cat cut head tail paste tr id rm mkdir chmod touch ls uname tput ps wc cp mv ln stat xargs; do
+    ! d="$(type -P "$c")" || ln -s "$d" "$BATS_TEST_TMPDIR/few/$c"
+  done
+  local PATH="$BATS_TEST_TMPDIR/bin:$BATS_TEST_TMPDIR/few"
+  gate_is secrets "not run" "gitleaks is not installed"
+}
+
+@test "promote -n: tests: bin/ci of HEAD in a copy, apart from your environment, database and containers" {
+  ready_app
+  # Not yours: DATABASE_URL, RAILS_MASTER_KEY; the copy is not the app's dir, and holds what is committed
+  ci_says <<'EOF'
+[[ -z "${DATABASE_URL:-}${RAILS_MASTER_KEY:-}${RUBYLIB:-}" && "$PWD" != "$HOME"/tb/* && ! -e stray ]] || exit 5
+touch written
+echo "1 runs, 1 assertions, 0 failures, 0 errors, 0 skips"
+EOF
+  commit_in tb
+  touch shop/stray
+  DATABASE_URL=x RAILS_MASTER_KEY=x RUBYLIB=/x run --separate-stderr "$CNFS" promote shop -n
+  [[ "$output" == *$'\n'"tests"$'\t'"ok"$'\t'*"1 test"* ]]
+  [ ! -e shop/written ]
+  rm shop/stray
+  ci_says <<'EOF'
+echo "3 runs, 3 assertions, 1 failures, 0 errors, 0 skips"
+printf '\n\033[1;31m❌ Tests: Rails failed in 1.20s\033[0m\n\033[1;31m❌ Continuous Integration failed in 2s\033[0m\n'
+exit 1
+EOF
+  commit_in tb
+  gate_is tests fail "at Tests: Rails; 3 tests ran (~/.local/state/anfs/tools/cnfs/promote/tb-shop.log)"
+  ci_says <<'EOF'
+true
+EOF
+  commit_in tb
+  gate_is tests fail "ran no tests"
+  ci_says <<'EOF'
+podman run x || exit 1
+EOF
+  commit_in tb
+  gate_is tests "not run" "bin/ci calls podman: a clean copy starts no containers"
+  # Another database than the copy's own: not even its bundle is run
+  rm "$HOME/bundled"
+  printf 'default: &d\n  adapter: sqlite3\ndevelopment:\n  <<: *d\n  database: %s/dev.sqlite3\n' "$HOME" > shop/config/database.yml; commit_in tb
+  gate_is tests "not run" "development may be a database outside the app"
+  printf 'test:\n  adapter: postgresql\n' > shop/config/database.yml; commit_in tb
+  gate_is tests "not run" "test is on a database server"
+  [ ! -e "$HOME/bundled" ]
+  # Production's is not bin/ci's
+  printf 'test:\n  adapter: sqlite3\n  database: storage/t.sqlite3\nproduction:\n  url: <%%= ENV["DATABASE_URL"] %%>\n' > shop/config/database.yml; commit_in tb
+  gate_is tests "not run" "bin/ci calls podman"
+  ln -s "$HOME/showcase" shop/storage; commit_in tb
+  gate_is tests "not run" "storage is a link out of the app"
+}
+
+@test "promote -n: tests: gems that do not install are not run; no tests or no bin/ci fail" {
+  ready_app
+  stub bundle <<'EOF'
+[[ "$1" != check ]] || exit 1
+echo "Retrying fetcher due to error (2/4): Bundler::HTTPError Could not fetch specs from http://me:hunter2@localhost:1/ "
+exit 17
+EOF
+  gate_is tests "not run" "its gems do not install here: Could not fetch specs from http://localhost:1/"
+  git rm -q shop/bin/ci; git commit -qm x
+  gate_is tests fail "no bin/ci"
+  git rm -q shop/test/models/thing_test.rb; git commit -qm x
+  gate_is tests fail "no tests"
+  mkdir shop/spec; touch shop/.rspec; commit_in tb
+  gate_is tests fail "RSpec is not supported"
+}
+
+@test "promote without -n prints its lines as before, JSON Lines with --json" {
+  ready_app
+  run --separate-stderr "$CNFS" promote shop --json
+  [ "$status" -eq 0 ]
+  [[ "${lines[0]}" == '{"item":'* ]]
+  [ -f "$HOME/showcase/shop/.promoted" ]
 }
 
 @test "console runs rails console in development in the target's app, on the scratch copy with --scratch" {

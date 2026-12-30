@@ -1,0 +1,57 @@
+# An app's cnfs/cnfs.yml: what cnfs knows about the app (cnfs-a4hn), beside cnfs/recipe.yml (how it
+# was made). It is public with the app: no secrets, no private addresses.
+#
+#   ---
+#   services: [authentik, telemetry, glitchtip]
+#   releasable: true
+#   deploy:
+#     demo: {with: kamal, host: demo.example.com}
+#
+# JSON Schema (draft 2020-12), written in YAML, the part anfs's lib/anfs/schema.sh reads; `cnfs
+# check <app>` and `cnfs promote <app> -n` check the file against it. A key it does not know is an
+# error. services: may also be one string of names separated by spaces (so it has no type: here).
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: https://raw.githubusercontent.com/cnfs-io/anfs-extensions/main/packages/cli/cnfs.schema.yml
+title: what cnfs knows about an app, its cnfs/cnfs.yml
+type: object
+additionalProperties: false
+properties:
+  services:
+    title: Services
+    description: The pcm services cnfs up brings up and binds for the app, in development.
+    additionalProperties: false
+    items:
+      type: string
+      minLength: 1
+  seeds:
+    title: Seeds
+    description: The app's seed set, a directory (relative to this file); left out, cnfs/seeds.
+    type: string
+    minLength: 1
+  releasable:
+    title: Releasable
+    description: Whether the app may be promoted and released; left out, false.
+    type: boolean
+  deploy:
+    title: Deploy
+    description: Where a released version may be deployed, by target name; left out, nowhere.
+    type: object
+    propertyNames:
+      pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+    additionalProperties:
+      title: Target
+      description: How a target is deployed and its public name.
+      type: object
+      additionalProperties: false
+      required: [with, host]
+      properties:
+        with:
+          title: With
+          description: What deploys it.
+          type: string
+          enum: [kamal]
+        host:
+          title: Host
+          description: The public host name it answers on, as demo.example.com.
+          type: string
+          pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
