@@ -37,7 +37,7 @@ depend on anfs's, never the other way.
 
 | Blueprint | What it makes |
 | --- | --- |
-| [server](blueprints/server/blueprint.yml) | A Linux virtual machine at a stable address: HTTP and HTTPS open, SSH to the networks named (AWS) |
+| [server](blueprints/server/blueprint.yml) | A Linux virtual machine at a stable address: HTTP and HTTPS open, SSH to the networks named (AWS, RWS) |
 
 | Skill | What it is |
 | --- | --- |
