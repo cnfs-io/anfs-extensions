@@ -4,11 +4,6 @@
 # RUBY_CI_SRC and RUBY_CI_TAG from the repo's CI workflow). Every variable, with its
 # default, lives in .env.schema.
 
-x-pcm:
-  allow_mounts:
-    - ${RUBY_CI_SRC}
-    - ${RUBY_CI_SIBLING}
-
 services:
   ci:
     image: ${RUBY_CI_IMAGE}:${RUBY_CI_TAG}

@@ -1,5 +1,9 @@
-version: 0.1.4
+version: 0.1.5
 description: A repo's Ruby CI job (bundle, tests, rubocop per gem) in a throwaway Linux container
 upstream: docker.io/library/ruby
 url: https://hub.docker.com/_/ruby
 memory: 2g
+# The repo under test and the one its workflow checks out beside it, both read-only
+allow_mounts:
+  - ${RUBY_CI_SRC}
+  - ${RUBY_CI_SIBLING}
